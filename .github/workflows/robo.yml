@@ -1,0 +1,66 @@
+name: Robô de notas
+ 
+on:
+  schedule:
+    # 10h, 14h e 18h de Brasília (13h, 17h e 21h UTC), de segunda a sábado
+    - cron: "0 13,17,21 * * 1-6"
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "diagnostico = só prints, não envia · testar = envia só para o seu número · valer = envia no grupo"
+        required: true
+        default: diagnostico
+        type: choice
+        options: [diagnostico, testar, valer]
+ 
+permissions:
+  contents: write
+ 
+concurrency:
+  group: robo-notas
+  cancel-in-progress: false
+ 
+jobs:
+  rodar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+ 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+ 
+      - name: Instalar o navegador
+        run: |
+          npm install --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+ 
+      - name: Rodar o robô
+        env:
+          MODO: ${{ github.event.inputs.modo || 'valer' }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          DESTINO_ID: ${{ secrets.DESTINO_ID }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: node robo.mjs
+ 
+      - name: Guardar os prints do diagnóstico
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico
+          path: diagnostico/
+          retention-days: 7
+          if-no-files-found: ignore
+ 
+      - name: Guardar as notas já vistas
+        if: success() && (github.event.inputs.modo || 'valer') == 'valer'
+        run: |
+          git config user.name "robo-notas"
+          git config user.email "robo-notas@users.noreply.github.com"
+          git add vistas.json
+          git diff --cached --quiet || (git commit -m "notas vistas $(date -u +%F_%H%M)" && git push)
+ 
