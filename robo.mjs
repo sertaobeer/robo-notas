@@ -45,8 +45,9 @@ const N=s=>String(s||'').replace(/\\s+/g,' ').trim().toUpperCase();
 const V=el=>{const r=el.getBoundingClientRect();if(r.width<2||r.height<2)return false;const st=el.ownerDocument.defaultView.getComputedStyle(el);return st.visibility!=='hidden'&&st.display!=='none';};
 const ACHAR=(texto,exato,sel)=>{const a=N(texto);let m=null;for(const d of D())for(const el of d.querySelectorAll(sel||'a,button,span,div,li,td,label,input,b')){if(!V(el))continue;const t=N(el.tagName==='INPUT'?el.value:el.innerText);if(!(exato?t===a:t.includes(a)))continue;if(!m||(el.innerText||'').length<=(m.innerText||'').length)m=el;}return m;};
 const CLICAR=el=>{if(!el)return false;el.scrollIntoView({block:'center'});for(const t of ['mouseover','mousedown','mouseup'])el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:el.ownerDocument.defaultView}));el.click();return true;};
-const TEM=t=>D().some(d=>d.body&&N(d.body.innerText).includes(N(t)));
-const DOC=t=>D().find(d=>d.body&&N(d.body.innerText).includes(N(t)));
+const TXT=d=>d.body?N(d.body.innerText+' '+[...d.querySelectorAll('input[type=submit],input[type=button],button,input[value]')].map(e=>e.value||'').join(' ')):'';
+const TEM=t=>D().some(d=>TXT(d).includes(N(t)));
+const DOC=t=>D().find(d=>TXT(d).includes(N(t)));
 const POR=(el,v)=>{el.focus();el.value=v;for(const t of ['input','change','keyup','blur'])el.dispatchEvent(new Event(t,{bubbles:true}));};
 `;
  
@@ -109,8 +110,16 @@ export async function lerManifestacao() {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
     await foto(`0. Abrindo ${LINX_URL}`, JSON.stringify({ erroNavegador: r0.erro, ...(await nav.estado()) }, null, 1));
-    if (r0.erro || !(await esperarTexto(nav, "CONECTAR", 30))) throw new Error("a tela de login do Linx não abriu (veja o passo 0)");
-    const pronto = await nav.js(`(()=>{const ins=[...document.querySelectorAll('input')].filter(V);
+    let temLogin = false;
+    for (let i = 0; !r0.erro && i < 40 && !temLogin; i++) {
+      temLogin = await nav.js(`D().some(d=>d.querySelector('input[type=password]'))`).catch(() => false);
+      if (!temLogin) await esperar(500);
+    }
+    if (!temLogin) {
+      await foto("0b. Tela depois de esperar", JSON.stringify(await nav.estado(), null, 1));
+      throw new Error("a tela de login do Linx não abriu (veja o passo 0)");
+    }
+    const pronto = await nav.js(`(()=>{const ins=D().flatMap(d=>[...d.querySelectorAll('input')]).filter(V);
       const u=ins.find(i=>i.type!=='password'&&i.type!=='hidden'&&i.type!=='checkbox'&&i.type!=='submit'&&i.type!=='button');
       const p=ins.find(i=>i.type==='password'); if(!u||!p) return false;
       POR(u,${JSON.stringify(String(env.LINX_USUARIO))}); POR(p,${JSON.stringify(String(env.LINX_SENHA))}); return true;})()`);
