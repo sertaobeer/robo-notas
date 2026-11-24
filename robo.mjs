@@ -50,6 +50,8 @@ const CLICAR=el=>{if(!el)return false;el.scrollIntoView({block:'center'});for(co
 const TXT=d=>d.body?N(d.body.innerText+' '+[...d.querySelectorAll('input[type=submit],input[type=button],button,input[value]')].map(e=>e.value||'').join(' ')):'';
 const TEM=t=>D().some(d=>TXT(d).includes(N(t)));
 const DOC=t=>D().find(d=>TXT(d).includes(N(t)));
+const MAN=()=>D().find(d=>/\\/nf-e\\/manifestacao/i.test(d.location.href))||DOC('Manifestação do Destinatário')||DOC('Chave de acesso');
+const NA_MAN=()=>{const d=MAN();return !!d&&/MANIFESTA/.test(TXT(d))&&!/\\/dashboard/i.test(d.location.href);};
 const POR=(el,v)=>{el.focus();el.value=v;for(const t of ['input','change','keyup','blur'])el.dispatchEvent(new Event(t,{bubbles:true}));};
 `;
  
@@ -270,7 +272,7 @@ export async function lerManifestacao() {
     await foto("3. Depois do login");
  
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
-    if (!(await esperarTexto(nav, "Manifestação do Destinatário", 1))) {
+    if (!(await nav.js(`NA_MAN()`).catch(() => false))) {
       if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
         // ícone ☰ (Menu) na barra roxa da esquerda
         await nav.page.mouse.click(34, 92).catch(() => {});
@@ -282,12 +284,30 @@ export async function lerManifestacao() {
       }
       await foto("4. Menu aberto");
       await clicarTexto(nav, "NF-e");
-      await esperar(700);
-      await clicarTexto(nav, "Manifestação");
-      await esperar(700);
-      await nav.js(`CLICAR(ACHAR('Manifestação dest. NF-e',false,''))`).catch(() => {});
+      await esperar(900);
+      await foto("4b. Menu NF-e aberto");
+      // o item do menu é "Manifestação dest. NF-e" (link /nf-e/manifestacao/)
+      let abriu = await clicarReal(nav, "Manifestação dest. NF-e", false);
+      if (!abriu) {
+        for (const fr of nav.page.frames()) {
+          const a = fr.locator('a[href*="manifestacao"]').first();
+          if ((await a.count().catch(() => 0)) && (await a.isVisible().catch(() => false))) {
+            await a.click({ timeout: 4000 }).catch(() => {});
+            abriu = true;
+            break;
+          }
+        }
+      }
+      if (!abriu) abriu = await nav.js(`CLICAR(ACHAR('Manifestação dest',false,''))`).catch(() => false);
+      if (!abriu) throw new Error('não achei no menu o item "Manifestação dest. NF-e"');
     }
-    if (!(await esperarTexto(nav, "Manifestação do Destinatário", 40))) throw new Error("não consegui abrir a tela de Manifestação");
+    let naTela = false;
+    for (let i = 0; i < 60 && !naTela; i++) {
+      await esperar(500);
+      naTela = await nav.js(`NA_MAN()`).catch(() => false);
+    }
+    await esperar(2500);
+    if (!naTela) throw new Error("cliquei em Manifestação dest. NF-e mas a tela não abriu");
     await foto("5. Tela de Manifestação aberta");
  
     // 4) período
@@ -297,7 +317,7 @@ export async function lerManifestacao() {
     let n = 0;
     for (const fr of nav.page.frames()) {
       const idx = await fr.evaluate(() => {
-        if (!document.body || !/Manifesta[çc][ãa]o do Destinat[áa]rio/i.test(document.body.innerText)) return null;
+        if (!document.body || !(/\/nf-e\/manifestacao/i.test(location.href) || /Manifesta[çc][ãa]o do Destinat[áa]rio|Chave de acesso/i.test(document.body.innerText))) return null;
         return [...document.querySelectorAll("input")].map((i, k) => (i.offsetParent && /^\d{2}\/\d{2}\/\d{4}$/.test(i.value) ? k : -1)).filter((k) => k >= 0);
       }).catch(() => null);
       if (!idx || idx.length < 2) continue;
@@ -319,26 +339,39 @@ export async function lerManifestacao() {
     await foto(`6. Período ${de} a ${ate} (${n} campos de data)`);
  
     // 5) OK e esperar a lista
-    await clicarTexto(nav, "OK");
+    let pesquisou = false;
+    for (const b of ["OK", "PESQUISAR", "BUSCAR", "FILTRAR", "CONSULTAR"]) {
+      if (await clicarTexto(nav, b, { tentativas: b === "OK" ? 6 : 2 }).then(() => true, () => false)) {
+        pesquisou = true;
+        break;
+      }
+    }
+    if (!pesquisou) await foto("6b. Não achei o botão de pesquisar; vou ler o que já está na tela");
     for (let i = 0; i < 40; i++) {
       await esperar(750);
-      const q = await nav.js(`(DOC('Manifestação do Destinatário').body.innerText.match(/\\b\\d{44}\\b/g)||[]).length`).catch(() => 0);
+      const q = await nav.js(`((MAN()||document).body.innerText.match(/\\b\\d{44}\\b/g)||[]).length`).catch(() => 0);
       if (q > 0) break;
     }
     await esperar(800);
     await foto("7. Lista de notas");
  
     // 6) ler a tabela
-    notas = await nav.js(`(()=>{const d=DOC('Manifestação do Destinatário');const out=[];
-      for(const tr of d.querySelectorAll('tr')){const tds=[...tr.children].filter(e=>e.tagName==='TD'); if(tds.length<6)continue;
-        const txt=tds.map(td=>td.innerText.replace(/\\s+/g,' ').trim());
+    notas = await nav.js(`(()=>{const d=MAN();if(!d)return null;const out=[];
+      const linhas=new Set([...d.querySelectorAll('tr,[role=row]')]);
+      // telas novas podem usar grade de <div>: acha a linha a partir de cada chave de 44 dígitos
+      for(const el of d.querySelectorAll('td,div,span,a')){if(el.children.length)continue;if(!/^\\d{44}$/.test((el.innerText||'').trim()))continue;
+        let r=el;for(let k=0;k<8&&r.parentElement;k++){r=r.parentElement;if(/\\d{2}\\/\\d{2}\\/\\d{4}/.test(r.innerText)&&r.children.length>=5)break;} linhas.add(r);}
+      for(const tr of linhas){const tds=[...tr.children].filter(e=>e.tagName!=='SCRIPT'); if(tds.length<5)continue;
+        const txt=tds.map(td=>(td.innerText||'').replace(/\\s+/g,' ').trim());
         const ic=txt.findIndex(t=>/^\\d{44}$/.test(t)); if(ic<0)continue;
-        const idt=txt.findIndex((t,k)=>k>ic&&/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t));
+        const idt=txt.findIndex((t,k)=>k>ic&&/^\\d{2}\\/\\d{2}\\/\\d{4}/.test(t));
         const ult=tds[tds.length-1];
-        const tit=[...ult.querySelectorAll('[title],img[alt]')].map(e=>e.getAttribute('title')||e.getAttribute('alt')).join(' ');
-        out.push({chave:txt[ic],cnpj:txt[ic+1]||'',fornecedor:txt[ic+2]||'',emissao:idt>=0?txt[idt]:'',sefaz:idt>=0?(txt[idt+1]||''):'',
+        const tit=[...tr.querySelectorAll('[title],img[alt]')].map(e=>e.getAttribute('title')||e.getAttribute('alt')).filter(t=>/produto/i.test(t)).join(' ');
+        out.push({chave:txt[ic],cnpj:txt[ic+1]||'',fornecedor:txt[ic+2]||'',emissao:idt>=0?txt[idt].slice(0,10):'',sefaz:idt>=0?(txt[idt+1]||''):'',
           manifesto:txt.find(t=>/Manifesta|Ciência|Confirmada|Desconhecida|Não Realizada/i.test(t))||'',produto:tit});}
-      const vistos=new Set();return out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));})()`);
+      const vistos=new Set();return out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));})()`) || [];
+    // no diagnóstico, guarda o código da tela de Manifestação para conferência
+    if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
   } catch (e) {
     const janelas = await nav.salvarPaginas("erro").catch(() => []);
     passos.push({ nome: "Janelas abertas no momento do erro", info: JSON.stringify(janelas, null, 1), img: "" });
