@@ -70,8 +70,33 @@ class Navegador {
       return { erro: String(e.message || e).split("\n")[0] };
     }
   }
-  js(expr) {
-    return this.page.evaluate(`(()=>{${LIB_JS};return (${expr});})()`);
+  // roda o script em TODAS as janelas da página (inclusive iframes de outro endereço) e devolve o primeiro resultado útil
+  async js(expr) {
+    const code = `(()=>{${LIB_JS};return (${expr});})()`;
+    let ultimo, erro;
+    for (const fr of this.page.frames()) {
+      try {
+        const v = await fr.evaluate(code);
+        if (v) return v;
+        if (ultimo === undefined) ultimo = v;
+      } catch (e) {
+        erro = e;
+      }
+    }
+    if (ultimo === undefined && erro) throw erro;
+    return ultimo;
+  }
+  async salvarPaginas(nome) {
+    fs.mkdirSync(`${PASTA}/paginas`, { recursive: true });
+    const lista = [];
+    let i = 0;
+    for (const fr of this.page.frames()) {
+      i++;
+      const html = await fr.content().catch((e) => `erro ao ler: ${e}`);
+      fs.writeFileSync(`${PASTA}/paginas/${nome}-janela${i}.html.txt`, html);
+      lista.push({ janela: i, url: fr.url(), tamanho: html.length, temSenha: /type=["']?password/i.test(html) });
+    }
+    return lista;
   }
   estado() {
     return this.js(`({url:location.href,titulo:document.title,texto:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,300)})`).catch((e) => ({ erro: String(e) }));
@@ -102,7 +127,13 @@ export async function lerManifestacao() {
   const passos = [];
   if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: "pt-BR", timezoneId: "America/Fortaleza" });
+  const page = await browser.newPage({
+    viewport: { width: 1600, height: 1000 },
+    locale: "pt-BR",
+    timezoneId: "America/Fortaleza",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ignoreHTTPSErrors: true,
+  });
   const nav = new Navegador(page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
@@ -111,13 +142,14 @@ export async function lerManifestacao() {
     const r0 = await nav.ir(LINX_URL);
     await foto(`0. Abrindo ${LINX_URL}`, JSON.stringify({ erroNavegador: r0.erro, ...(await nav.estado()) }, null, 1));
     let temLogin = false;
-    for (let i = 0; !r0.erro && i < 40 && !temLogin; i++) {
+    for (let i = 0; !r0.erro && i < 90 && !temLogin; i++) {
       temLogin = await nav.js(`D().some(d=>d.querySelector('input[type=password]'))`).catch(() => false);
       if (!temLogin) await esperar(500);
     }
     if (!temLogin) {
-      await foto("0b. Tela depois de esperar", JSON.stringify(await nav.estado(), null, 1));
-      throw new Error("a tela de login do Linx não abriu (veja o passo 0)");
+      const janelas = await nav.salvarPaginas("login");
+      await foto("0b. Tela depois de esperar 45 s", JSON.stringify({ ...(await nav.estado()), janelas }, null, 1));
+      throw new Error("a tela de login do Linx não abriu (veja o passo 0b)");
     }
     const pronto = await nav.js(`(()=>{const ins=D().flatMap(d=>[...d.querySelectorAll('input')]).filter(V);
       const u=ins.find(i=>i.type!=='password'&&i.type!=='hidden'&&i.type!=='checkbox'&&i.type!=='submit'&&i.type!=='button');
@@ -142,7 +174,7 @@ export async function lerManifestacao() {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
     if (!(await esperarTexto(nav, "Manifestação do Destinatário", 1))) {
       if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
-        await nav.js(`CLICAR(document.elementFromPoint(30,95))`).catch(() => {});
+        await nav.js(`(()=>{const e=document.elementFromPoint(30,95);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
         await esperar(900);
       }
       await foto("4. Menu aberto");
@@ -187,6 +219,8 @@ export async function lerManifestacao() {
           manifesto:txt.find(t=>/Manifesta|Ciência|Confirmada|Desconhecida|Não Realizada/i.test(t))||'',produto:tit});}
       const vistos=new Set();return out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));})()`);
   } catch (e) {
+    const janelas = await nav.salvarPaginas("erro").catch(() => []);
+    passos.push({ nome: "Janelas abertas no momento do erro", info: JSON.stringify(janelas, null, 1), img: "" });
     await foto("ERRO: " + (e && e.message ? e.message : e)).catch(() => {});
     e.passos = passos;
     throw e;
