@@ -140,13 +140,44 @@ class Navegador {
 }
 const LIB_JS = LIB;
  
+// clica como uma pessoa (mouse de verdade) no texto pedido, procurando em todas as janelas e quadros
+async function clicarReal(nav, texto, exato) {
+  for (const fr of nav.page.frames()) {
+    const loc = fr.getByText(texto, { exact: exato });
+    const n = await loc.count().catch(() => 0);
+    for (let k = 0; k < n; k++) {
+      const el = loc.nth(k);
+      if (!(await el.isVisible().catch(() => false))) continue;
+      try {
+        await el.click({ timeout: 2500 });
+        return true;
+      } catch {}
+    }
+  }
+  return false;
+}
 async function clicarTexto(nav, texto, { exato = true, sel = "", tentativas = 20 } = {}) {
   for (let i = 0; i < tentativas; i++) {
+    if (await clicarReal(nav, texto, exato)) return true;
     const ok = await nav.js(`CLICAR(ACHAR(${JSON.stringify(texto)},${exato},${JSON.stringify(sel)}))`).catch(() => false);
     if (ok) return true;
     await esperar(500);
   }
   throw new Error(`não achei na tela: "${texto}"`);
+}
+// digita como uma pessoa: clica no campo, apaga o que tiver e digita tecla por tecla
+async function digitar(loc, valor) {
+  await loc.click({ timeout: 5000 });
+  await loc.fill("");
+  await loc.pressSequentially(String(valor), { delay: 50 });
+  return (await loc.inputValue().catch(() => "")) === String(valor);
+}
+async function senhaNaTela(nav) {
+  for (const fr of nav.page.frames()) {
+    const p = fr.locator("input[type=password]").first();
+    if ((await p.count().catch(() => 0)) && (await p.isVisible().catch(() => false))) return fr;
+  }
+  return null;
 }
 async function esperarTexto(nav, texto, tentativas = 30) {
   for (let i = 0; i < tentativas; i++) {
@@ -203,14 +234,29 @@ export async function lerManifestacao() {
       throw new Error("a tela de login do Linx não abriu (veja o passo 0b)");
     }
     await foto("0c. Tela de login do Linx", JSON.stringify(await nav.estado(), null, 1));
-    const pronto = await nav.js(`(()=>{const ins=D().flatMap(d=>[...d.querySelectorAll('input')]).filter(V);
-      const u=ins.find(i=>i.type!=='password'&&i.type!=='hidden'&&i.type!=='checkbox'&&i.type!=='submit'&&i.type!=='button');
-      const p=ins.find(i=>i.type==='password'); if(!u||!p) return false;
-      POR(u,${JSON.stringify(String(env.LINX_USUARIO))}); POR(p,${JSON.stringify(String(env.LINX_SENHA))}); return true;})()`);
-    if (!pronto) throw new Error("não achei os campos Usuário e Senha");
-    await foto("1. Tela de login preenchida");
-    await clicarTexto(nav, "CONECTAR");
- 
+    // a tela de login do Linx é um aplicativo moderno (React) dentro de um quadro: só aceita digitação de verdade
+    const frLogin = await senhaNaTela(nav);
+    if (!frLogin) throw new Error("não achei os campos Usuário e Senha");
+    const campoUsu = frLogin.locator("input#email, input[name=email], input[type=text], input[type=email], input:not([type])").first();
+    const campoSenha = frLogin.locator("input[type=password]").first();
+    const okU = await digitar(campoUsu, env.LINX_USUARIO);
+    const okS = await digitar(campoSenha, env.LINX_SENHA);
+    await foto("1. Tela de login preenchida", JSON.stringify({ usuarioDigitado: okU, senhaDigitada: okS }));
+    if (!okU || !okS) throw new Error("não consegui digitar usuário/senha no Linx (veja o passo 1)");
+    const botao = frLogin.locator("button[type=submit], button, input[type=submit]").filter({ hasText: /conectar/i }).first();
+    if (await botao.count().catch(() => 0)) await botao.click({ timeout: 5000 });
+    else await clicarTexto(nav, "CONECTAR", { tentativas: 4 }).catch(() => campoSenha.press("Enter"));
+    // espera sair da tela de login (ou aparecer a escolha da empresa)
+    let saiu = false;
+    for (let i = 0; i < 60 && !saiu; i++) {
+      await esperar(500);
+      saiu = !(await senhaNaTela(nav)) || (await nav.js(`TEM('Selecione a empresa')`).catch(() => false));
+    }
+    if (!saiu) {
+      const msg = await frLogin.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 300)).catch(() => "");
+      await foto("1b. Continuou na tela de login", msg);
+      throw new Error("o Linx não aceitou o login. Mensagem na tela: " + (nav.alertas.join(" | ") || msg));
+    }
     // 2) escolher a empresa
     if (await esperarTexto(nav, "Selecione a empresa", 30)) {
       await foto("2. Escolha da empresa");
@@ -226,8 +272,13 @@ export async function lerManifestacao() {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
     if (!(await esperarTexto(nav, "Manifestação do Destinatário", 1))) {
       if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
-        await nav.js(`(()=>{const e=document.elementFromPoint(30,95);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
-        await esperar(900);
+        // ícone ☰ (Menu) na barra roxa da esquerda
+        await nav.page.mouse.click(34, 92).catch(() => {});
+        await esperar(1200);
+        if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
+          await nav.js(`(()=>{const e=document.elementFromPoint(34,92);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
+          await esperar(1200);
+        }
       }
       await foto("4. Menu aberto");
       await clicarTexto(nav, "NF-e");
@@ -243,10 +294,28 @@ export async function lerManifestacao() {
     const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "30", 10) || 30));
     const de = br(hojeFortaleza(-dias));
     const ate = br(hojeFortaleza(0));
-    const n = await nav.js(`(()=>{const d=DOC('Manifestação do Destinatário');
-      const ds=[...d.querySelectorAll('input')].filter(i=>V(i)&&/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(i.value));
-      if(ds.length>=2){POR(ds[0],${JSON.stringify(de)});POR(ds[1],${JSON.stringify(ate)});}
-      return ds.length;})()`);
+    let n = 0;
+    for (const fr of nav.page.frames()) {
+      const idx = await fr.evaluate(() => {
+        if (!document.body || !/Manifesta[çc][ãa]o do Destinat[áa]rio/i.test(document.body.innerText)) return null;
+        return [...document.querySelectorAll("input")].map((i, k) => (i.offsetParent && /^\d{2}\/\d{2}\/\d{4}$/.test(i.value) ? k : -1)).filter((k) => k >= 0);
+      }).catch(() => null);
+      if (!idx || idx.length < 2) continue;
+      n = idx.length;
+      for (const [k, valor] of [[idx[0], de], [idx[1], ate]]) {
+        const campo = fr.locator("input").nth(k);
+        await campo.fill(valor).catch(() => {});
+        if ((await campo.inputValue().catch(() => "")) !== valor) {
+          // campo com máscara: apaga e digita só os números
+          await campo.click({ clickCount: 3 }).catch(() => {});
+          await campo.press("Control+A").catch(() => {});
+          await campo.press("Backspace").catch(() => {});
+          await campo.pressSequentially(valor.replace(/\D/g, ""), { delay: 40 }).catch(() => {});
+        }
+        await campo.press("Tab").catch(() => {});
+      }
+      break;
+    }
     await foto(`6. Período ${de} a ${ate} (${n} campos de data)`);
  
     // 5) OK e esperar a lista
