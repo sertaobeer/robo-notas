@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova.
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 6)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -50,7 +50,7 @@ const CLICAR=el=>{if(!el)return false;el.scrollIntoView({block:'center'});for(co
 const TXT=d=>d.body?N(d.body.innerText+' '+[...d.querySelectorAll('input[type=submit],input[type=button],button,input[value]')].map(e=>e.value||'').join(' ')):'';
 const TEM=t=>D().some(d=>TXT(d).includes(N(t)));
 const DOC=t=>D().find(d=>TXT(d).includes(N(t)));
-const MAN=()=>D().find(d=>/\\/nf-e\\/manifestacao/i.test(d.location.href))||DOC('Manifestação do Destinatário')||DOC('Chave de acesso');
+const MAN=()=>{const ds=D();return ds.find(d=>d.body&&/\\b\\d{44}\\b/.test(d.body.innerText))||ds.find(d=>TXT(d).includes('CHAVE DE ACESSO'))||ds.find(d=>/\\/nf-e\\/manifestacao/i.test(d.location.href))||DOC('Manifestação do Destinatário');};
 const NA_MAN=()=>{const d=MAN();return !!d&&/MANIFESTA/.test(TXT(d))&&!/\\/dashboard/i.test(d.location.href);};
 const POR=(el,v)=>{el.focus();el.value=v;for(const t of ['input','change','keyup','blur'])el.dispatchEvent(new Event(t,{bubbles:true}));};
 `;
@@ -369,7 +369,12 @@ export async function lerManifestacao() {
         const tit=[...tr.querySelectorAll('[title],img[alt]')].map(e=>e.getAttribute('title')||e.getAttribute('alt')).filter(t=>/produto/i.test(t)).join(' ');
         out.push({chave:txt[ic],cnpj:txt[ic+1]||'',fornecedor:txt[ic+2]||'',emissao:idt>=0?txt[idt].slice(0,10):'',sefaz:idt>=0?(txt[idt+1]||''):'',
           manifesto:txt.find(t=>/Manifesta|Ciência|Confirmada|Desconhecida|Não Realizada/i.test(t))||'',produto:tit});}
-      const vistos=new Set();return out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));})()`) || [];
+      const vistos=new Set();const r=out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));return r.length?r:null;})()`) || [];
+    // trava de segurança: se a tela tem chaves de nota mas a leitura deu zero, para com erro (nunca grava lista vazia)
+    if (!notas.length) {
+      const q = await nav.js(`(()=>{let m=0;for(const d of D()){const k=(d.body?d.body.innerText:'').match(/\\b\\d{44}\\b/g);if(k)m+=k.length;}return m;})()`).catch(() => 0);
+      if (q > 0) throw new Error(`a lista mostra ${q} chave(s) de nota, mas não consegui ler as linhas`);
+    }
     // no diagnóstico, guarda o código da tela de Manifestação para conferência
     if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
   } catch (e) {
@@ -449,8 +454,9 @@ async function main() {
   }
  
   let vistas = {};
-  const primeiraVez = !fs.existsSync(ARQ_VISTAS);
-  if (!primeiraVez) vistas = JSON.parse(fs.readFileSync(ARQ_VISTAS, "utf8") || "{}");
+  if (fs.existsSync(ARQ_VISTAS)) vistas = JSON.parse(fs.readFileSync(ARQ_VISTAS, "utf8") || "{}");
+  // sem nenhuma nota guardada ainda = primeira vez (não manda as notas antigas no grupo)
+  const primeiraVez = Object.keys(vistas).length === 0;
   const novas = r.notas.filter((n) => !vistas[n.chave]);
   const texto = novas.length ? montarMensagem(novas) : "";
   Object.assign(r, { novas, texto, primeiraVez });
