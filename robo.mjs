@@ -1,0 +1,287 @@
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova.
+// Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
+//
+// O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
+// lê as notas dos últimos DIAS dias e manda no grupo do WhatsApp (Green API) as que ainda não tinha visto.
+// Ele NÃO lança, NÃO manifesta, NÃO baixa XML e NÃO altera nada no Linx: só lê a tela.
+//
+// Segredos (Settings → Secrets and variables → Actions): LINX_USUARIO, LINX_SENHA, API_URL, API_TOKEN, DESTINO_ID, LEMBRETE_ID
+// Modo (variável MODO): diagnostico (não envia nada, só gera os prints) · testar (envia só para o LEMBRETE_ID) · valer (envia no grupo e grava)
+ 
+import { chromium } from "playwright";
+import fs from "node:fs";
+ 
+const env = process.env;
+const LINX_URL = env.LINX_URL || "http://sertaobeer.linxemporio.com.br/Default.aspx?viaindex=1";
+const ARQ_VISTAS = "vistas.json";
+const PASTA = "diagnostico";
+ 
+function hojeFortaleza(deslocDias = 0) {
+  const d = new Date(Date.now() - 3 * 3600 * 1000 + deslocDias * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+const br = (iso) => iso.split("-").reverse().join("/");
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+ 
+async function enviarWhatsApp(texto, destino) {
+  const base = String(env.API_URL || "").trim().replace(/\/+$/, "");
+  const token = String(env.API_TOKEN || "").trim();
+  const para = String(destino || env.DESTINO_ID || "").trim();
+  if (!base || !token || !para) throw new Error("faltam API_URL, API_TOKEN ou DESTINO_ID");
+  const r = await fetch(`${base}/sendMessage/${token}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chatId: para, message: texto }),
+  });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`Green API ${r.status}: ${t.slice(0, 200)}`);
+  return t;
+}
+ 
+// funções que rodam dentro da página do Linx
+const LIB = `
+const D=()=>{const o=[document];const w=d=>{for(const f of d.querySelectorAll('iframe,frame')){try{const c=f.contentDocument;if(c){o.push(c);w(c);}}catch(e){}}};w(document);return o;};
+const N=s=>String(s||'').replace(/\\s+/g,' ').trim().toUpperCase();
+const V=el=>{const r=el.getBoundingClientRect();if(r.width<2||r.height<2)return false;const st=el.ownerDocument.defaultView.getComputedStyle(el);return st.visibility!=='hidden'&&st.display!=='none';};
+const ACHAR=(texto,exato,sel)=>{const a=N(texto);let m=null;for(const d of D())for(const el of d.querySelectorAll(sel||'a,button,span,div,li,td,label,input,b')){if(!V(el))continue;const t=N(el.tagName==='INPUT'?el.value:el.innerText);if(!(exato?t===a:t.includes(a)))continue;if(!m||(el.innerText||'').length<=(m.innerText||'').length)m=el;}return m;};
+const CLICAR=el=>{if(!el)return false;el.scrollIntoView({block:'center'});for(const t of ['mouseover','mousedown','mouseup'])el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:el.ownerDocument.defaultView}));el.click();return true;};
+const TEM=t=>D().some(d=>d.body&&N(d.body.innerText).includes(N(t)));
+const DOC=t=>D().find(d=>d.body&&N(d.body.innerText).includes(N(t)));
+const POR=(el,v)=>{el.focus();el.value=v;for(const t of ['input','change','keyup','blur'])el.dispatchEvent(new Event(t,{bubbles:true}));};
+`;
+ 
+ 
+class Navegador {
+  constructor(page) {
+    this.page = page;
+    this.alertas = [];
+    page.on("dialog", (d) => {
+      this.alertas.push(d.message());
+      d.accept().catch(() => {});
+    });
+  }
+  async ir(url) {
+    try {
+      await this.page.goto(url, { waitUntil: "load", timeout: 60000 });
+      await esperar(1500);
+      return { erro: "" };
+    } catch (e) {
+      return { erro: String(e.message || e).split("\n")[0] };
+    }
+  }
+  js(expr) {
+    return this.page.evaluate(`(()=>{${LIB_JS};return (${expr});})()`);
+  }
+  estado() {
+    return this.js(`({url:location.href,titulo:document.title,texto:(document.body?document.body.innerText:'').replace(/\\s+/g,' ').slice(0,300)})`).catch((e) => ({ erro: String(e) }));
+  }
+  async foto() {
+    return (await this.page.screenshot({ type: "jpeg", quality: 50 })).toString("base64");
+  }
+}
+const LIB_JS = LIB;
+ 
+async function clicarTexto(nav, texto, { exato = true, sel = "", tentativas = 20 } = {}) {
+  for (let i = 0; i < tentativas; i++) {
+    const ok = await nav.js(`CLICAR(ACHAR(${JSON.stringify(texto)},${exato},${JSON.stringify(sel)}))`).catch(() => false);
+    if (ok) return true;
+    await esperar(500);
+  }
+  throw new Error(`não achei na tela: "${texto}"`);
+}
+async function esperarTexto(nav, texto, tentativas = 30) {
+  for (let i = 0; i < tentativas; i++) {
+    if (await nav.js(`TEM(${JSON.stringify(texto)})`).catch(() => false)) return true;
+    await esperar(500);
+  }
+  return false;
+}
+ 
+export async function lerManifestacao() {
+  const passos = [];
+  if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: "pt-BR", timezoneId: "America/Fortaleza" });
+  const nav = new Navegador(page);
+  const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
+  let notas = [];
+  try {
+    // 1) login
+    const r0 = await nav.ir(LINX_URL);
+    await foto(`0. Abrindo ${LINX_URL}`, JSON.stringify({ erroNavegador: r0.erro, ...(await nav.estado()) }, null, 1));
+    if (r0.erro || !(await esperarTexto(nav, "CONECTAR", 30))) throw new Error("a tela de login do Linx não abriu (veja o passo 0)");
+    const pronto = await nav.js(`(()=>{const ins=[...document.querySelectorAll('input')].filter(V);
+      const u=ins.find(i=>i.type!=='password'&&i.type!=='hidden'&&i.type!=='checkbox'&&i.type!=='submit'&&i.type!=='button');
+      const p=ins.find(i=>i.type==='password'); if(!u||!p) return false;
+      POR(u,${JSON.stringify(String(env.LINX_USUARIO))}); POR(p,${JSON.stringify(String(env.LINX_SENHA))}); return true;})()`);
+    if (!pronto) throw new Error("não achei os campos Usuário e Senha");
+    await foto("1. Tela de login preenchida");
+    await clicarTexto(nav, "CONECTAR");
+ 
+    // 2) escolher a empresa
+    if (await esperarTexto(nav, "Selecione a empresa", 30)) {
+      await foto("2. Escolha da empresa");
+      await clicarTexto(nav, env.LINX_EMPRESA || "GO BEER", { exato: false, sel: "td,div,span" });
+      await esperar(600);
+      await clicarTexto(nav, "CONFIRMAR");
+    } else if (nav.alertas.some((a) => /senha|usu[aá]rio|inv[aá]lid/i.test(a)) || (await nav.js(`TEM('USUÁRIO OU SENHA')||TEM('INVÁLID')`).catch(() => false))) {
+      throw new Error("o Linx recusou o usuário/senha: " + nav.alertas.join(" | "));
+    }
+    await esperar(4000);
+    await foto("3. Depois do login");
+ 
+    // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
+    if (!(await esperarTexto(nav, "Manifestação do Destinatário", 1))) {
+      if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
+        await nav.js(`CLICAR(document.elementFromPoint(30,95))`).catch(() => {});
+        await esperar(900);
+      }
+      await foto("4. Menu aberto");
+      await clicarTexto(nav, "NF-e");
+      await esperar(700);
+      await clicarTexto(nav, "Manifestação");
+      await esperar(700);
+      await nav.js(`CLICAR(ACHAR('Manifestação dest. NF-e',false,''))`).catch(() => {});
+    }
+    if (!(await esperarTexto(nav, "Manifestação do Destinatário", 40))) throw new Error("não consegui abrir a tela de Manifestação");
+    await foto("5. Tela de Manifestação aberta");
+ 
+    // 4) período
+    const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "30", 10) || 30));
+    const de = br(hojeFortaleza(-dias));
+    const ate = br(hojeFortaleza(0));
+    const n = await nav.js(`(()=>{const d=DOC('Manifestação do Destinatário');
+      const ds=[...d.querySelectorAll('input')].filter(i=>V(i)&&/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(i.value));
+      if(ds.length>=2){POR(ds[0],${JSON.stringify(de)});POR(ds[1],${JSON.stringify(ate)});}
+      return ds.length;})()`);
+    await foto(`6. Período ${de} a ${ate} (${n} campos de data)`);
+ 
+    // 5) OK e esperar a lista
+    await clicarTexto(nav, "OK");
+    for (let i = 0; i < 40; i++) {
+      await esperar(750);
+      const q = await nav.js(`(DOC('Manifestação do Destinatário').body.innerText.match(/\\b\\d{44}\\b/g)||[]).length`).catch(() => 0);
+      if (q > 0) break;
+    }
+    await esperar(800);
+    await foto("7. Lista de notas");
+ 
+    // 6) ler a tabela
+    notas = await nav.js(`(()=>{const d=DOC('Manifestação do Destinatário');const out=[];
+      for(const tr of d.querySelectorAll('tr')){const tds=[...tr.children].filter(e=>e.tagName==='TD'); if(tds.length<6)continue;
+        const txt=tds.map(td=>td.innerText.replace(/\\s+/g,' ').trim());
+        const ic=txt.findIndex(t=>/^\\d{44}$/.test(t)); if(ic<0)continue;
+        const idt=txt.findIndex((t,k)=>k>ic&&/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(t));
+        const ult=tds[tds.length-1];
+        const tit=[...ult.querySelectorAll('[title],img[alt]')].map(e=>e.getAttribute('title')||e.getAttribute('alt')).join(' ');
+        out.push({chave:txt[ic],cnpj:txt[ic+1]||'',fornecedor:txt[ic+2]||'',emissao:idt>=0?txt[idt]:'',sefaz:idt>=0?(txt[idt+1]||''):'',
+          manifesto:txt.find(t=>/Manifesta|Ciência|Confirmada|Desconhecida|Não Realizada/i.test(t))||'',produto:tit});}
+      const vistos=new Set();return out.filter(n=>!vistos.has(n.chave)&&vistos.add(n.chave));})()`);
+  } catch (e) {
+    await foto("ERRO: " + (e && e.message ? e.message : e)).catch(() => {});
+    e.passos = passos;
+    throw e;
+  } finally {
+    if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
+    await browser.close().catch(() => {});
+  }
+  return { notas, passos };
+}
+ 
+// ---------- mensagens ----------
+function numeroDaNota(chave) {
+  // chave: cUF(2) AAMM(4) CNPJ(14) mod(2) série(3) nNF(9) ...
+  const serie = String(parseInt(chave.slice(22, 25), 10));
+  const n = String(parseInt(chave.slice(25, 34), 10));
+  return { numero: n.replace(/\B(?=(\d{3})+(?!\d))/g, "."), serie };
+}
+ 
+function montarMensagem(novas) {
+  const l = [novas.length === 1 ? "📦 *Nota fiscal nova no Linx*" : `📦 *${novas.length} notas fiscais novas no Linx*`, ""];
+  for (const n of novas) {
+    const { numero, serie } = numeroDaNota(n.chave);
+    l.push(`• *${n.fornecedor}*`);
+    const em = n.emissao || `${n.chave.slice(4, 6)}/20${n.chave.slice(2, 4)}`;
+    l.push(`  Nota nº ${numero} (série ${serie}) · emitida em ${em}`);
+  }
+  l.push("");
+  l.push("⏳ Lançar no Linx só depois que a mercadoria chegar e for conferida.");
+  return l.join("\n");
+}
+ 
+// ---------- página de diagnóstico ----------
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function paginaDiagnostico(r, erro) {
+  const linhas = (r?.notas || [])
+    .map((n) => {
+      const { numero } = numeroDaNota(n.chave);
+      return `<tr><td>${esc(n.emissao)}</td><td>${esc(n.fornecedor)}</td><td>${esc(numero)}</td><td>${esc(n.sefaz)}</td><td>${esc(n.manifesto)}</td><td>${esc(n.produto)}</td></tr>`;
+    })
+    .join("");
+  const fotos = (r?.passos || [])
+    .map((p) => `<h3>${esc(p.nome)}</h3>${p.info ? `<pre>${esc(p.info)}</pre>` : ""}${p.img ? `<img src="data:image/jpeg;base64,${p.img}">` : ""}`)
+    .join("");
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Robô de notas · diagnóstico</title>
+<style>body{font:15px system-ui;margin:16px;max-width:1100px}img{max-width:100%;border:1px solid #ccc}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:4px 6px;text-align:left}pre{white-space:pre-wrap;background:#f4f4f4;padding:10px}.erro{color:#b00;font-weight:600}</style>
+<h1>Robô de notas · diagnóstico</h1>
+${erro ? `<p class="erro">Erro: ${esc(erro)}</p>` : `<p>Li <b>${r.notas.length}</b> nota(s). Novas desde a última rodada: <b>${r.novas.length}</b>${r.primeiraVez ? " (o robô ainda não rodou valendo)" : ""}.</p>`}
+${r?.texto ? `<h2>Mensagem que iria para o grupo</h2><pre>${esc(r.texto)}</pre>` : ""}
+${linhas ? `<h2>Notas lidas</h2><table><tr><th>Emissão</th><th>Fornecedor</th><th>Nº</th><th>SEFAZ</th><th>Manifesto</th><th>Produto</th></tr>${linhas}</table>` : ""}
+<h2>Passo a passo</h2>${fotos}`;
+}
+ 
+ 
+function salvarDiagnostico(r, erro) {
+  fs.mkdirSync(PASTA, { recursive: true });
+  // nunca grava a senha: a tela de login mostra só bolinhas
+  fs.writeFileSync(`${PASTA}/diagnostico.html`, paginaDiagnostico(r, erro));
+}
+ 
+async function main() {
+  const modo = (env.MODO || "valer").trim();
+  let r;
+  try {
+    r = await lerManifestacao();
+  } catch (e) {
+    salvarDiagnostico(e && e.passos ? { passos: e.passos } : null, String(e && e.message ? e.message : e));
+    console.error("ERRO:", e.message || e);
+    if (modo === "valer" && env.LEMBRETE_ID) {
+      await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
+    }
+    process.exit(1);
+  }
+ 
+  let vistas = {};
+  const primeiraVez = !fs.existsSync(ARQ_VISTAS);
+  if (!primeiraVez) vistas = JSON.parse(fs.readFileSync(ARQ_VISTAS, "utf8") || "{}");
+  const novas = r.notas.filter((n) => !vistas[n.chave]);
+  const texto = novas.length ? montarMensagem(novas) : "";
+  Object.assign(r, { novas, texto, primeiraVez });
+  salvarDiagnostico(r);
+  console.log(`Notas lidas: ${r.notas.length} · novas: ${novas.length} · modo: ${modo}`);
+ 
+  if (modo === "testar") {
+    if (!env.LEMBRETE_ID) throw new Error("para testar, cadastre o segredo LEMBRETE_ID");
+    await enviarWhatsApp(novas.length ? texto : `✅ Teste do robô de notas: li ${r.notas.length} nota(s) no Linx.`, env.LEMBRETE_ID);
+    console.log("Teste enviado para o LEMBRETE_ID.");
+  } else if (modo === "valer") {
+    if (primeiraVez) console.log(`Primeira rodada: ${r.notas.length} nota(s) registradas sem aviso.`);
+    else if (novas.length) {
+      await enviarWhatsApp(texto);
+      console.log(`Enviado ao grupo: ${novas.length} nota(s) nova(s).`);
+    }
+    const agora = new Date().toISOString();
+    for (const n of r.notas) if (!vistas[n.chave]) vistas[n.chave] = agora;
+    const limite = Date.now() - 120 * 86400000;
+    for (const [k, v] of Object.entries(vistas)) if (Date.parse(v) < limite) delete vistas[k];
+    fs.writeFileSync(ARQ_VISTAS, JSON.stringify(vistas, null, 1));
+  } else {
+    console.log("Modo diagnóstico: nada foi enviado. Baixe o arquivo 'diagnostico' no fim da página da execução.");
+  }
+}
+ 
+if (process.argv[1] && process.argv[1].endsWith("robo.mjs")) main().catch((e) => {
+  console.error("ERRO:", e.message || e);
+  process.exit(1);
+});
+ 
