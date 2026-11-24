@@ -12,7 +12,9 @@ import { chromium } from "playwright";
 import fs from "node:fs";
  
 const env = process.env;
-const LINX_URL = env.LINX_URL || "http://sertaobeer.linxemporio.com.br/Default.aspx?viaindex=1";
+// O Linx só aceita ser aberto pela página de entrada (index.htm). Abrir direto o Default.aspx manda para index_erro.htm.
+const LINX_URL = (env.LINX_URL || "http://sertaobeer.linxemporio.com.br/index.htm").replace(/Default\.aspx.*$/i, "index.htm");
+const LINX_BASE = LINX_URL.replace(/[^/]*$/, "");
 const ARQ_VISTAS = "vistas.json";
 const PASTA = "diagnostico";
  
@@ -53,13 +55,44 @@ const POR=(el,v)=>{el.focus();el.value=v;for(const t of ['input','change','keyup
  
  
 class Navegador {
-  constructor(page) {
+  constructor(context, page) {
+    this.context = context;
     this.page = page;
     this.alertas = [];
-    page.on("dialog", (d) => {
+    this.janelas = [];
+    this.prender(page);
+    // o Linx abre o sistema numa janela nova: o robô passa a trabalhar sempre na janela mais nova
+    context.on("page", (p) => {
+      this.prender(p);
+      this.page = p;
+      this.janelas.push("nova janela aberta");
+    });
+  }
+  prender(p) {
+    p.on("dialog", (d) => {
       this.alertas.push(d.message());
       d.accept().catch(() => {});
     });
+    p.on("close", () => {
+      if (this.page === p) {
+        const abertas = this.context.pages().filter((x) => !x.isClosed());
+        if (abertas.length) this.page = abertas[abertas.length - 1];
+      }
+    });
+  }
+  // procura em todas as janelas abertas a que tem o campo de senha
+  async janelaComSenha() {
+    for (const p of [...this.context.pages()].reverse()) {
+      if (p.isClosed()) continue;
+      for (const fr of p.frames()) {
+        const tem = await fr.evaluate(() => !!document.querySelector("input[type=password]")).catch(() => false);
+        if (tem) {
+          this.page = p;
+          return true;
+        }
+      }
+    }
+    return false;
   }
   async ir(url) {
     try {
@@ -127,30 +160,49 @@ export async function lerManifestacao() {
   const passos = [];
   if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
   const browser = await chromium.launch();
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 1600, height: 1000 },
     locale: "pt-BR",
     timezoneId: "America/Fortaleza",
     userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     ignoreHTTPSErrors: true,
   });
-  const nav = new Navegador(page);
+  const page = await context.newPage();
+  const nav = new Navegador(context, page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
     await foto(`0. Abrindo ${LINX_URL}`, JSON.stringify({ erroNavegador: r0.erro, ...(await nav.estado()) }, null, 1));
-    let temLogin = false;
-    for (let i = 0; !r0.erro && i < 90 && !temLogin; i++) {
-      temLogin = await nav.js(`D().some(d=>d.querySelector('input[type=password]'))`).catch(() => false);
-      if (!temLogin) await esperar(500);
+    if (r0.erro) throw new Error("não consegui abrir o Linx: " + r0.erro);
+    let temLogin = false, voltas = 0, cliques = 0;
+    for (let i = 0; i < 120 && !temLogin; i++) {
+      temLogin = await nav.janelaComSenha();
+      if (temLogin) break;
+      const url = nav.page.isClosed() ? "" : nav.page.url();
+      if (/index_erro/i.test(url) && voltas < 3) {
+        // "Este site não foi aberto da maneira correta" → faz o que o botão "Clique aqui para iniciar" faz
+        voltas++;
+        await foto(`0a. Linx pediu "Clique aqui para iniciar" (tentativa ${voltas})`, url);
+        const clicou = await nav.js(`(()=>{const e=document.getElementById('divImage')||ACHAR('Clique aqui para iniciar',false,'');return e?CLICAR(e):false})()`).catch(() => false);
+        if (!clicou) await nav.ir(LINX_BASE + "index.htm");
+        await esperar(2000);
+        continue;
+      }
+      // página de entrada que pede um clique para abrir o sistema
+      if (i === 16 && cliques < 1) {
+        cliques++;
+        await nav.js(`(()=>{const e=ACHAR('Clique aqui',false,'a,div,span,button,input,td')||ACHAR('Acessar',false,'a,div,span,button,input')||ACHAR('Entrar',false,'a,div,span,button,input');return e?CLICAR(e):false})()`).catch(() => false);
+      }
+      await esperar(500);
     }
     if (!temLogin) {
       const janelas = await nav.salvarPaginas("login");
-      await foto("0b. Tela depois de esperar 45 s", JSON.stringify({ ...(await nav.estado()), janelas }, null, 1));
+      await foto("0b. Tela depois de esperar 60 s", JSON.stringify({ ...(await nav.estado()), janelas, abertas: context.pages().map((p) => (p.isClosed() ? "fechada" : p.url())) }, null, 1));
       throw new Error("a tela de login do Linx não abriu (veja o passo 0b)");
     }
+    await foto("0c. Tela de login do Linx", JSON.stringify(await nav.estado(), null, 1));
     const pronto = await nav.js(`(()=>{const ins=D().flatMap(d=>[...d.querySelectorAll('input')]).filter(V);
       const u=ins.find(i=>i.type!=='password'&&i.type!=='hidden'&&i.type!=='checkbox'&&i.type!=='submit'&&i.type!=='button');
       const p=ins.find(i=>i.type==='password'); if(!u||!p) return false;
