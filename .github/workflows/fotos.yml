@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "grupos = lista os grupos do WhatsApp da loja · testar = lê as fotos de nota do grupo e manda o resumo só para você"
+        description: "status = situação de cada nota · testar = só lê as fotos · grupos = lista os grupos · mapear = abre uma nota no Linx até a tela de Ajustes e cancela (não grava)"
         required: true
-        default: grupos
+        default: status
         type: choice
-        options: [grupos, testar]
+        options: [status, testar, grupos, mapear]
  
 permissions:
   contents: read
@@ -16,14 +16,34 @@ permissions:
 jobs:
   fotos:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
  
       - name: Instalar o leitor de código de barras
         run: pip install --quiet zxing-cpp pillow
  
-      - name: Ler as fotos
+      - uses: actions/setup-node@v4
+        if: contains(fromJSON('["status","mapear"]'), github.event.inputs.modo)
+        with:
+          node-version: 20
+ 
+      - name: Instalar o navegador
+        if: contains(fromJSON('["status","mapear"]'), github.event.inputs.modo)
+        run: |
+          npm install --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+ 
+      - name: Ler o Linx (Manifestação e notas lançadas)
+        if: contains(fromJSON('["status","mapear"]'), github.event.inputs.modo)
+        env:
+          MODO: ${{ github.event.inputs.modo }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+        run: node robo.mjs
+ 
+      - name: Ler as fotos e montar o relatório
+        if: github.event.inputs.modo != 'mapear'
         env:
           MODO: ${{ github.event.inputs.modo }}
           API_URL: ${{ secrets.API_URL }}
@@ -31,4 +51,13 @@ jobs:
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
           GRUPO_FOTOS_ID: ${{ secrets.GRUPO_FOTOS_ID }}
         run: python3 fotos.py
+ 
+      - name: Guardar os prints do Linx
+        if: always() && contains(fromJSON('["status","mapear"]'), github.event.inputs.modo)
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico
+          path: diagnostico/
+          retention-days: 7
+          if-no-files-found: ignore
  
