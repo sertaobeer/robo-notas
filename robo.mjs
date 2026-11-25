@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 9)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 10)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -302,13 +302,25 @@ async function mapearLancamento(nav, foto) {
   if (alvo) {
     await comboLinx(fr, "#" + opcoes.id, alvo);
     await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
-    abriu = await esperarTexto(nav, "Salvar Associação", 60);
-    await esperar(3000);
-    await foto("M3. Tela Ajustes Importação Dados NF-e (" + alvo + ")");
+    // esperar o Linx terminar de "Buscar dados XML" e montar a lista de produtos da janela de Ajustes
+    for (let i = 0; i < 180 && !abriu; i++) {
+      await esperar(500);
+      abriu = await fr.evaluate(() => {
+        const d = document.getElementById("divDadosImportar");
+        const b = document.getElementById("btn_FinalizarImportacao");
+        return !!d && d.innerText.trim().length > 50 && !!b && !b.disabled;
+      }).catch(() => false);
+    }
+    await esperar(1500);
+    await foto("M3. Tela Ajustes Importação Dados NF-e (" + alvo + ")" + (abriu ? "" : " – NÃO carregou em 90 s"));
     await nav.salvarPaginas("m3-ajustes").catch(() => {});
     if (abriu) {
+      // rolar a lista de produtos até o fim e fotografar de novo
+      await fr.evaluate(() => { const d = document.getElementById("divDadosImportar"); d.scrollIntoView(); let p = d; while (p) { if (p.scrollHeight > p.clientHeight + 5) p.scrollTop = p.scrollHeight; p = p.parentElement; } }).catch(() => {});
+      await esperar(800);
+      await foto("M3b. Ajustes (rolado até o fim)");
       // CANCELAR a janela de Ajustes: não salva associação e não importa
-      await clicarTexto(nav, "Cancelar", { tentativas: 6 }).catch(() => {});
+      await fr.evaluate(() => document.getElementById("btn_CancelarImportacao").click()).catch(() => {});
       await esperar(2000);
       await foto("M4. Depois de Cancelar os Ajustes");
     }
