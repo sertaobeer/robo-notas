@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 12)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 13)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -62,6 +62,11 @@ class Navegador {
     this.page = page;
     this.alertas = [];
     this.janelas = [];
+    this.erros = [];
+    this.rede = [];
+    context.on("requestfailed", (r) => {
+      if (this.rede.length < 40) this.rede.push(`${(r.failure() || {}).errorText || "falhou"} · ${r.url().slice(0, 140)}`);
+    });
     this.prender(page);
     // o Linx abre o sistema numa janela nova: o robô passa a trabalhar sempre na janela mais nova
     context.on("page", (p) => {
@@ -71,6 +76,9 @@ class Navegador {
     });
   }
   prender(p) {
+    p.on("console", (m) => {
+      if (m.type() === "error" && this.erros.length < 40) this.erros.push(m.text().slice(0, 200));
+    });
     p.on("dialog", (d) => {
       this.alertas.push(d.message());
       d.accept().catch(() => {});
@@ -606,6 +614,7 @@ export async function lerManifestacao() {
     if (!temLogin) {
       const janelas = await nav.salvarPaginas("login");
       await foto("0b. Tela depois de esperar 90 s", JSON.stringify({ ...(await nav.estado()), janelas, abertas: context.pages().map((p) => (p.isClosed() ? "fechada" : p.url())) }, null, 1));
+      passos.push({ nome: "Rede e console na hora do erro", info: JSON.stringify({ requisicoesQueFalharam: nav.rede, errosDoConsole: nav.erros }, null, 1), img: "" });
       throw new Error("a tela de login do Linx não abriu (veja o passo 0b)");
     }
     await foto("0c. Tela de login do Linx", JSON.stringify(await nav.estado(), null, 1));
@@ -860,7 +869,8 @@ async function main() {
   } catch (e) {
     salvarDiagnostico(e && e.passos ? { passos: e.passos } : null, String(e && e.message ? e.message : e));
     console.error("ERRO:", e.message || e);
-    if (modo === "valer" && env.LEMBRETE_ID) {
+    const ultima = !env.TENTATIVA || env.TENTATIVA === env.TENTATIVAS;
+    if (modo === "valer" && env.LEMBRETE_ID && ultima) {
       await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
     }
     process.exit(1);
