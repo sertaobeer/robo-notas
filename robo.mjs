@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 8)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 9)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -237,41 +237,96 @@ async function escolherOpcao(nav, textoOpcao) {
   return null;
 }
  
+// quadro (frame) da tela Notas Fiscais (ManterNotaFiscal.aspx), onde ficam a barra Incluir/Salvar/Cancelar e os campos
+async function frameNF(nav) {
+  for (let i = 0; i < 40; i++) {
+    for (const fr of nav.page.frames()) {
+      if (await fr.evaluate(() => !!document.getElementById("dToolbar_lnkInclui")).catch(() => false)) return fr;
+    }
+    await esperar(500);
+  }
+  return null;
+}
+// escolhe uma opção num combo do Linx (select escondido + jQuery multiselect) pelo texto
+async function comboLinx(fr, idOuPadrao, texto, espera = 30) {
+  for (let i = 0; i < espera; i++) {
+    const r = await fr.evaluate(({ idOuPadrao, texto }) => {
+      const N = (s) => String(s || "").replace(/\s+/g, " ").trim().toUpperCase();
+      let sels = [];
+      if (idOuPadrao.startsWith("#")) { const e = document.getElementById(idOuPadrao.slice(1)); if (e) sels = [e]; }
+      else { const re = new RegExp(idOuPadrao); sels = [...document.querySelectorAll("select")].filter((s) => [...s.options].some((o) => re.test(o.text.trim()))); }
+      for (const sel of sels) {
+        if (sel.disabled) continue;
+        const op = [...sel.options].find((o) => (texto instanceof Object ? false : N(o.text).includes(N(texto))));
+        if (!op) continue;
+        sel.value = op.value;
+        if (window.jQuery) { try { window.jQuery(sel).val(op.value).trigger("change"); window.jQuery(sel).multiselect && window.jQuery(sel).multiselect("refresh"); } catch (e) { sel.dispatchEvent(new Event("change", { bubbles: true })); } }
+        else sel.dispatchEvent(new Event("change", { bubbles: true }));
+        return { id: sel.id, texto: op.text.trim() };
+      }
+      return null;
+    }, { idOuPadrao, texto }).catch(() => null);
+    if (r) { await esperar(3000); return r; }
+    await esperar(500);
+  }
+  return null;
+}
+ 
 async function mapearLancamento(nav, foto) {
   await abrirNotasFiscais(nav, foto);
-  await nav.salvarPaginas("m1-notasfiscais").catch(() => {});
-  // Tipo de Nota: Entrada
-  const entrada = await nav.js(`(()=>{for(const d of D())for(const r of d.querySelectorAll('input[type=radio]')){const l=(r.labels&&r.labels[0]?r.labels[0].innerText:'')+' '+(r.nextSibling&&r.nextSibling.textContent||'')+' '+(r.parentElement?r.parentElement.innerText:'');if(/\\bEntrada\\b/i.test(l)&&!/Sa[ií]da/i.test((r.labels&&r.labels[0]?r.labels[0].innerText:'')+(r.nextSibling&&r.nextSibling.textContent||''))){r.click();return true;}}return false;})()`).catch(() => false);
-  await esperar(3000);
-  const op = await escolherOpcao(nav, "Compras para Industrialização");
-  const mod = await escolherOpcao(nav, "Nota Fiscal Eletrônica");
-  await foto("M1. Entrada + Compras + NF-e", JSON.stringify({ entrada, operacao: op, modelo: mod }));
-  await nav.salvarPaginas("m2-cabecalho").catch(() => {});
-  // listar as notas disponíveis em "NF-e importar"
-  const opcoes = await nav.js(`(()=>{for(const d of D())for(const s of d.querySelectorAll('select')){const t=[...s.options].map(o=>o.text.trim());if(t.some(x=>/^\\d+ - \\d+ - \\d{2}\\/\\d{2}\\/\\d{4}/.test(x)))return t;}return null;})()`).catch(() => null);
-  await foto("M2. Notas em 'NF-e importar'", JSON.stringify(opcoes));
-  const alvo = (opcoes || []).find((t) => /^\d+ - \d+ - /.test(t));
-  if (!alvo) return { opcoes, ajustes: false };
-  await escolherOpcao(nav, alvo);
-  await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
-  const abriu = await esperarTexto(nav, "Salvar Associação", 60);
-  await esperar(2500);
-  await foto("M3. Tela Ajustes Importação Dados NF-e (" + alvo + ")");
-  await nav.salvarPaginas("m3-ajustes").catch(() => {});
-  if (abriu) {
-    // CANCELAR: não salva associação e não importa
-    await clicarTexto(nav, "Cancelar", { tentativas: 6 }).catch(() => {});
-    await esperar(2000);
-    await foto("M4. Depois de Cancelar");
+  const fr = await frameNF(nav);
+  if (!fr) throw new Error("não achei a barra de botões da tela Notas Fiscais");
+  // 1) Incluir (nova nota) – só abre o formulário, não grava
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkInclui").click());
+  await esperar(3500);
+  // 2) Tipo de Nota: Entrada
+  for (let i = 0; i < 20; i++) {
+    const ok = await fr.evaluate(() => { const r = document.getElementById("rdbVeDoIndOpe0"); if (!r || r.disabled) return false; r.click(); return true; }).catch(() => false);
+    if (ok) break;
+    await esperar(500);
   }
-  return { opcoes, alvo, ajustes: abriu };
+  await esperar(3000);
+  const op = await comboLinx(fr, "#cmbOperCodRet", "Compras para Industrialização");
+  const mod = await comboLinx(fr, "#cmbTDFICod", "Nota Fiscal Eletrônica");
+  await foto("M1. Incluir + Entrada + Compras + NF-e", JSON.stringify({ operacao: op, modelo: mod }));
+  await nav.salvarPaginas("m2-cabecalho").catch(() => {});
+  // 3) notas disponíveis em "NF-e importar"
+  let opcoes = null;
+  for (let i = 0; i < 20 && !opcoes; i++) {
+    opcoes = await fr.evaluate(() => { for (const s of document.querySelectorAll("select")) { const t = [...s.options].map((o) => o.text.trim()); if (t.some((x) => /^\d+ - \d+ - \d{2}\/\d{2}\/\d{4}/.test(x))) return { id: s.id, t }; } return null; }).catch(() => null);
+    if (!opcoes) await esperar(500);
+  }
+  await foto("M2. Notas em 'NF-e importar'", JSON.stringify(opcoes));
+  const alvo = opcoes && opcoes.t.find((t) => /^\d+ - \d+ - /.test(t));
+  let abriu = false;
+  if (alvo) {
+    await comboLinx(fr, "#" + opcoes.id, alvo);
+    await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
+    abriu = await esperarTexto(nav, "Salvar Associação", 60);
+    await esperar(3000);
+    await foto("M3. Tela Ajustes Importação Dados NF-e (" + alvo + ")");
+    await nav.salvarPaginas("m3-ajustes").catch(() => {});
+    if (abriu) {
+      // CANCELAR a janela de Ajustes: não salva associação e não importa
+      await clicarTexto(nav, "Cancelar", { tentativas: 6 }).catch(() => {});
+      await esperar(2000);
+      await foto("M4. Depois de Cancelar os Ajustes");
+    }
+  }
+  // 4) Cancelar a nota (botão ⊘ da barra) – descarta tudo, nada é gravado
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+  await esperar(2500);
+  await foto("M5. Nota cancelada (nada gravado)");
+  return { opcoes: opcoes && opcoes.t, alvo, ajustes: abriu };
 }
  
 async function lerLancadas(nav, foto) {
   await abrirNotasFiscais(nav, foto);
  
-  // clicar na lupa (Pesquisar) – o botão redondo amarelo à direita
-  const achouLupa = await nav.js(`(()=>{const re=/pesquis|busca|lupa|search|localiz|consult|procur/i;let m=null,mx=-1;
+  // clicar na lupa (Pesquisar) – botão dToolbar_lnkPesquisa
+  const frL = await frameNF(nav);
+  let achouLupa = frL ? await frL.evaluate(() => { const e = document.getElementById("dToolbar_lnkPesquisa"); if (!e) return false; e.click(); return true; }).catch(() => false) : false;
+  if (!achouLupa) achouLupa = await nav.js(`(()=>{const re=/pesquis|busca|lupa|search|localiz|consult|procur/i;let m=null,mx=-1;
     for(const d of D())for(const el of d.querySelectorAll('img,a,input,button,span,div,i')){if(!V(el))continue;
       const at=[el.getAttribute('title'),el.getAttribute('alt'),el.getAttribute('src'),el.className&&el.className.baseVal===undefined?el.className:'',el.id,el.getAttribute('onclick'),el.getAttribute('value')].join(' ');
       if(!re.test(at))continue;if(/PESQUISAR NOTA FISCAL/.test(N(el.innerText||'')))continue;
