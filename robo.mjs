@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 6)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 8)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -189,6 +189,146 @@ async function esperarTexto(nav, texto, tentativas = 30) {
   return false;
 }
  
+// Lê a lista de notas de ENTRADA já lançadas (Operações → Fiscal → Notas Fiscais → lupa "Pesquisar Nota Fiscal").
+// Só pesquisa: não abre, não altera e não grava nenhuma nota.
+async function abrirNotasFiscais(nav, foto) {
+  // abrir o menu ☰ e ir em Operações → Fiscal → Notas Fiscais
+  await nav.page.mouse.click(34, 92).catch(() => {});
+  await esperar(1200);
+  if (!(await nav.js(`!!ACHAR('Operações',true,'')`).catch(() => false))) {
+    await nav.js(`(()=>{const e=document.elementFromPoint(34,92);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
+    await esperar(1200);
+  }
+  await clicarTexto(nav, "Operações");
+  await esperar(800);
+  await clicarTexto(nav, "Fiscal");
+  await esperar(800);
+  await foto("L1. Menu Operações → Fiscal");
+  await clicarTexto(nav, "Notas Fiscais");
+  if (!(await esperarTexto(nav, "Modelo de documento fiscal", 40))) throw new Error("a tela Notas Fiscais não abriu");
+  await esperar(1500);
+  await foto("L2. Tela Notas Fiscais");
+}
+ 
+// MAPEAR (só para eu construir o lançamento automático): abre uma nota de entrada pelo caminho normal até a tela
+// "Ajustes Importação Dados NF-e", salva o código e as fotos de cada tela e CANCELA. Não grava nada.
+async function escolherOpcao(nav, textoOpcao) {
+  for (const fr of nav.page.frames()) {
+    const ok = await fr.evaluate((t) => {
+      const N = (s) => String(s || "").replace(/\s+/g, " ").trim().toUpperCase();
+      for (const sel of document.querySelectorAll("select")) {
+        const op = [...sel.options].find((o) => N(o.text).includes(N(t)));
+        if (op) return { id: sel.id || sel.name, valor: op.value, texto: op.text };
+      }
+      return null;
+    }, textoOpcao).catch(() => null);
+    if (!ok) continue;
+    const loc = fr.locator(ok.id ? `select[id="${ok.id}"], select[name="${ok.id}"]` : "select").first();
+    await loc.selectOption(ok.valor, { force: true }).catch(async () => {
+      await fr.evaluate(({ id, valor }) => {
+        const sel = document.getElementById(id) || document.getElementsByName(id)[0];
+        sel.value = valor;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }, ok).catch(() => {});
+    });
+    await esperar(3500);
+    return ok.texto;
+  }
+  return null;
+}
+ 
+async function mapearLancamento(nav, foto) {
+  await abrirNotasFiscais(nav, foto);
+  await nav.salvarPaginas("m1-notasfiscais").catch(() => {});
+  // Tipo de Nota: Entrada
+  const entrada = await nav.js(`(()=>{for(const d of D())for(const r of d.querySelectorAll('input[type=radio]')){const l=(r.labels&&r.labels[0]?r.labels[0].innerText:'')+' '+(r.nextSibling&&r.nextSibling.textContent||'')+' '+(r.parentElement?r.parentElement.innerText:'');if(/\\bEntrada\\b/i.test(l)&&!/Sa[ií]da/i.test((r.labels&&r.labels[0]?r.labels[0].innerText:'')+(r.nextSibling&&r.nextSibling.textContent||''))){r.click();return true;}}return false;})()`).catch(() => false);
+  await esperar(3000);
+  const op = await escolherOpcao(nav, "Compras para Industrialização");
+  const mod = await escolherOpcao(nav, "Nota Fiscal Eletrônica");
+  await foto("M1. Entrada + Compras + NF-e", JSON.stringify({ entrada, operacao: op, modelo: mod }));
+  await nav.salvarPaginas("m2-cabecalho").catch(() => {});
+  // listar as notas disponíveis em "NF-e importar"
+  const opcoes = await nav.js(`(()=>{for(const d of D())for(const s of d.querySelectorAll('select')){const t=[...s.options].map(o=>o.text.trim());if(t.some(x=>/^\\d+ - \\d+ - \\d{2}\\/\\d{2}\\/\\d{4}/.test(x)))return t;}return null;})()`).catch(() => null);
+  await foto("M2. Notas em 'NF-e importar'", JSON.stringify(opcoes));
+  const alvo = (opcoes || []).find((t) => /^\d+ - \d+ - /.test(t));
+  if (!alvo) return { opcoes, ajustes: false };
+  await escolherOpcao(nav, alvo);
+  await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
+  const abriu = await esperarTexto(nav, "Salvar Associação", 60);
+  await esperar(2500);
+  await foto("M3. Tela Ajustes Importação Dados NF-e (" + alvo + ")");
+  await nav.salvarPaginas("m3-ajustes").catch(() => {});
+  if (abriu) {
+    // CANCELAR: não salva associação e não importa
+    await clicarTexto(nav, "Cancelar", { tentativas: 6 }).catch(() => {});
+    await esperar(2000);
+    await foto("M4. Depois de Cancelar");
+  }
+  return { opcoes, alvo, ajustes: abriu };
+}
+ 
+async function lerLancadas(nav, foto) {
+  await abrirNotasFiscais(nav, foto);
+ 
+  // clicar na lupa (Pesquisar) – o botão redondo amarelo à direita
+  const achouLupa = await nav.js(`(()=>{const re=/pesquis|busca|lupa|search|localiz|consult|procur/i;let m=null,mx=-1;
+    for(const d of D())for(const el of d.querySelectorAll('img,a,input,button,span,div,i')){if(!V(el))continue;
+      const at=[el.getAttribute('title'),el.getAttribute('alt'),el.getAttribute('src'),el.className&&el.className.baseVal===undefined?el.className:'',el.id,el.getAttribute('onclick'),el.getAttribute('value')].join(' ');
+      if(!re.test(at))continue;if(/PESQUISAR NOTA FISCAL/.test(N(el.innerText||'')))continue;
+      const r=el.getBoundingClientRect();if(r.width>80||r.height>80)continue;if(r.left>mx){mx=r.left;m=el;}}
+    return m?CLICAR(m):false;})()`).catch(() => false);
+  if (!achouLupa) await nav.page.mouse.click(1565, 172).catch(() => {});
+  if (!(await esperarTexto(nav, "PESQUISAR NOTA FISCAL", 30))) {
+    await nav.salvarPaginas("notasfiscais").catch(() => {});
+    throw new Error("não consegui abrir a janela Pesquisar Nota Fiscal (lupa)");
+  }
+  await esperar(1000);
+ 
+  // período: últimos DIAS dias (padrão 30)
+  const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "30", 10) || 30));
+  const de = br(hojeFortaleza(-dias));
+  const ate = br(hojeFortaleza(0));
+  for (const fr of nav.page.frames()) {
+    const idx = await fr.evaluate(() => {
+      if (!document.body || !/PESQUISAR NOTA FISCAL/i.test(document.body.innerText)) return null;
+      return [...document.querySelectorAll("input")].map((i, k) => (i.offsetParent && /^\d{2}\/\d{2}\/\d{4}$/.test(i.value) ? k : -1)).filter((k) => k >= 0);
+    }).catch(() => null);
+    if (!idx || idx.length < 2) continue;
+    for (const [k, valor] of [[idx[0], de], [idx[1], ate]]) {
+      const campo = fr.locator("input").nth(k);
+      await campo.fill(valor).catch(() => {});
+      if ((await campo.inputValue().catch(() => "")) !== valor) {
+        await campo.click({ clickCount: 3 }).catch(() => {});
+        await campo.press("Control+A").catch(() => {});
+        await campo.press("Backspace").catch(() => {});
+        await campo.pressSequentially(valor.replace(/\D/g, ""), { delay: 40 }).catch(() => {});
+      }
+      await campo.press("Tab").catch(() => {});
+    }
+    break;
+  }
+  await clicarTexto(nav, "OK", { tentativas: 6 });
+  // esperar a lista
+  for (let i = 0; i < 40; i++) {
+    await esperar(750);
+    const q = await nav.js(`(()=>{const d=DOC('PESQUISAR NOTA FISCAL');if(!d)return 0;return [...d.querySelectorAll('tr')].filter(tr=>/\\d{2}\\/\\d{2}\\/\\d{4}/.test(tr.innerText)&&tr.children.length>=8).length;})()`).catch(() => 0);
+    if (q > 0) break;
+  }
+  await esperar(800);
+  await foto(`L3. Notas lançadas de ${de} a ${ate}`);
+  if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("lancadas").catch(() => {});
+ 
+  const lista = await nav.js(`(()=>{const d=DOC('PESQUISAR NOTA FISCAL');if(!d)return null;const out=[];
+    for(const tr of d.querySelectorAll('tr')){const tds=[...tr.children].filter(e=>e.tagName==='TD');if(tds.length<8)continue;
+      const t=tds.map(td=>(td.innerText||'').replace(/\\s+/g,' ').trim());
+      if(!/^\\d+$/.test(t[0]))continue;
+      const dts=t.map((x,k)=>/^\\d{2}\\/\\d{2}\\/\\d{4}/.test(x)?k:-1).filter(k=>k>=0);if(dts.length<2)continue;
+      out.push({numero:t[0],serie:t[1]||'',operacao:t.find(x=>/compra|transfer|devolu|entrada|retorno|bonifica/i.test(x))||'',
+        remetente:t[dts[0]-1]||'',emissao:t[dts[0]].slice(0,10),entrada:t[dts[1]].slice(0,16),valor:t[t.length-1]});}
+    return out;})()`) || [];
+  return { de, ate, lista };
+}
+ 
 export async function lerManifestacao() {
   const passos = [];
   if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
@@ -204,6 +344,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
+  let lancadas = null, erroLancadas = "", mapa = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -377,6 +518,27 @@ export async function lerManifestacao() {
     }
     // no diagnóstico, guarda o código da tela de Manifestação para conferência
     if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
+ 
+    if ((env.MODO || "").trim() === "mapear") {
+      try {
+        mapa = await mapearLancamento(nav, foto);
+      } catch (e3) {
+        mapa = { erro: String(e3 && e3.message ? e3.message : e3) };
+        await nav.salvarPaginas("mapear-erro").catch(() => {});
+        await foto("ERRO ao mapear: " + mapa.erro).catch(() => {});
+      }
+    }
+ 
+    // 7) (modos status e diagnostico) ler as notas de entrada já lançadas em Operações → Fiscal → Notas Fiscais
+    if (["status", "diagnostico"].includes((env.MODO || "").trim())) {
+      try {
+        lancadas = await lerLancadas(nav, foto);
+      } catch (e2) {
+        erroLancadas = String(e2 && e2.message ? e2.message : e2);
+        await nav.salvarPaginas("lancadas-erro").catch(() => {});
+        await foto("ERRO ao ler as notas lançadas: " + erroLancadas).catch(() => {});
+      }
+    }
   } catch (e) {
     const janelas = await nav.salvarPaginas("erro").catch(() => []);
     passos.push({ nome: "Janelas abertas no momento do erro", info: JSON.stringify(janelas, null, 1), img: "" });
@@ -387,7 +549,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos };
+  return { notas, passos, lancadas, erroLancadas, mapa };
 }
  
 // ---------- mensagens ----------
@@ -429,6 +591,8 @@ function paginaDiagnostico(r, erro) {
 ${erro ? `<p class="erro">Erro: ${esc(erro)}</p>` : `<p>Li <b>${r.notas.length}</b> nota(s). Novas desde a última rodada: <b>${r.novas.length}</b>${r.primeiraVez ? " (o robô ainda não rodou valendo)" : ""}.</p>`}
 ${r?.texto ? `<h2>Mensagem que iria para o grupo</h2><pre>${esc(r.texto)}</pre>` : ""}
 ${linhas ? `<h2>Notas lidas</h2><table><tr><th>Emissão</th><th>Fornecedor</th><th>Nº</th><th>SEFAZ</th><th>Manifesto</th><th>Produto</th></tr>${linhas}</table>` : ""}
+${r?.lancadas ? `<h2>Notas de entrada já lançadas (${esc(r.lancadas.de)} a ${esc(r.lancadas.ate)}): ${r.lancadas.lista.length}</h2><table><tr><th>Nº</th><th>Série</th><th>Fornecedor</th><th>Emissão</th><th>Entrada</th><th>Valor</th></tr>${r.lancadas.lista.map((l) => `<tr><td>${esc(l.numero)}</td><td>${esc(l.serie)}</td><td>${esc(l.remetente)}</td><td>${esc(l.emissao)}</td><td>${esc(l.entrada)}</td><td>${esc(l.valor)}</td></tr>`).join("")}</table>` : ""}
+${r?.erroLancadas ? `<p class="erro">Notas lançadas: ${esc(r.erroLancadas)}</p>` : ""}
 <h2>Passo a passo</h2>${fotos}`;
 }
  
@@ -451,6 +615,24 @@ async function main() {
       await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
     }
     process.exit(1);
+  }
+ 
+  if (modo === "mapear") {
+    salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear: " + r.mapa.erro : "");
+    console.log("Mapeamento:", JSON.stringify(r.mapa));
+    return;
+  }
+  if (modo === "status") {
+    // só junta as informações do Linx para o relatório de situação das notas (fotos.py); não envia nada
+    if (r.erroLancadas) {
+      salvarDiagnostico(r, "li a Manifestação, mas não consegui ler as notas lançadas: " + r.erroLancadas);
+      console.error("ERRO:", r.erroLancadas);
+      process.exit(1);
+    }
+    fs.writeFileSync("linx.json", JSON.stringify({ lidoEm: new Date().toISOString(), manifesto: r.notas, lancadas: r.lancadas }, null, 1));
+    salvarDiagnostico({ ...r, novas: [], texto: "" });
+    console.log(`Manifestação: ${r.notas.length} nota(s) · lançadas no período: ${r.lancadas ? r.lancadas.lista.length : 0}`);
+    return;
   }
  
   let vistas = {};
