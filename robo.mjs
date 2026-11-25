@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 11)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 12)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -332,6 +332,162 @@ async function mapearLancamento(nav, foto) {
   return { opcoes: opcoes && opcoes.t, alvo, ajustes: abriu };
 }
  
+// ===================== LANÇAR NOTA (modo "lancar") =====================
+// Faz a entrada da nota no Linx: Incluir → Entrada → Compras → NF-e → NF-e importar → Ajustes → Importar →
+// Data/Hora de Entrada → Pagamento À vista / Conta Compras a Vista → Salvar.
+// TRAVAS: não grava se algum produto não estiver associado, se faltar unidade, se o CST não for 60/00
+// ou se o total da nota no formulário não bater com o total do XML. Com GRAVAR=nao faz tudo e CANCELA no fim.
+const CFOP_POR_CST = { "60": "1403", "00": "1102" };
+ 
+async function abrirFormularioEntrada(nav, foto, fr) {
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkInclui").click());
+  await esperar(3500);
+  for (let i = 0; i < 20; i++) {
+    const ok = await fr.evaluate(() => { const r = document.getElementById("rdbVeDoIndOpe0"); if (!r || r.disabled) return false; r.click(); return true; }).catch(() => false);
+    if (ok) break;
+    await esperar(500);
+  }
+  await esperar(3000);
+  const op = await comboLinx(fr, "#cmbOperCodRet", "Compras para Industrialização");
+  const mod = await comboLinx(fr, "#cmbTDFICod", "Nota Fiscal Eletrônica");
+  if (!op || !mod) throw new Error("não consegui escolher Operação/Modelo da nota");
+}
+ 
+async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
+  const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], itens: [] };
+  await abrirNotasFiscais(nav, foto);
+  const fr = await frameNF(nav);
+  if (!fr) throw new Error("não achei a tela Notas Fiscais");
+  await abrirFormularioEntrada(nav, foto, fr);
+  // escolher a nota em "NF-e importar"
+  let lista = null;
+  for (let i = 0; i < 20 && !lista; i++) {
+    lista = await fr.evaluate(() => { const s = document.getElementById("cmbHiGACod"); return s ? [...s.options].map((o) => o.text.trim()) : null; }).catch(() => null);
+    if (!lista) await esperar(500);
+  }
+  res.disponiveis = lista;
+  const alvo = (lista || []).find((t) => t.split(" - ")[0] === String(parseInt(numeroAlvo, 10)));
+  if (!alvo) {
+    res.etapa = "nota não está em NF-e importar";
+    res.travas.push(`A nota ${numeroAlvo} não aparece em "NF-e importar" (ainda não chegou no Linx ou já foi lançada).`);
+    await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+    return res;
+  }
+  await comboLinx(fr, "#cmbHiGACod", alvo);
+  await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
+  let abriu = false;
+  for (let i = 0; i < 180 && !abriu; i++) {
+    await esperar(500);
+    abriu = await fr.evaluate(() => { const d = document.getElementById("divDadosImportar"); const b = document.getElementById("btn_FinalizarImportacao"); return !!d && d.innerText.trim().length > 50 && !!b && !b.disabled; }).catch(() => false);
+  }
+  if (!abriu) throw new Error("a tela de Ajustes não carregou em 90 s");
+  await esperar(1500);
+  res.etapa = "ajustes";
+ 
+  // conferir e completar cada item
+  const itens = await fr.evaluate((CFOP) => {
+    const v = (id) => { const e = document.getElementById(id); return e ? String(e.value || "").trim() : ""; };
+    const n = parseInt(v("txtNumeroTotalItens") || "0", 10);
+    const out = [];
+    for (let k = 1; k <= n; k++) {
+      const tip = document.getElementById("spnToolTip_" + k);
+      out.push({
+        k, desc: tip ? tip.getAttribute("title") : "", prodCod: v("hidImpNFeProdCod_" + k), codigo: v("txtImpNFeProdCodEan_" + k),
+        prodDsc: v("hidImpNFeProdDsc_" + k), unid: v("cmbImpNFeUnidCodCompra_" + k), fator: v("txtImpNFeFtrCon_" + k),
+        cst: v("hidImpNFeImpoCod_" + k), cfop: v("cmbImpNFeCfopCod_" + k), qtd: v("hidImpNFeQtdEncom_" + k), total: v("hidImpNFeVlrTotal_" + k),
+      });
+    }
+    return { n, out, totalXml: (document.getElementById("spnImpNFeVeDoValLiq") || {}).innerText || "" };
+  }, CFOP_POR_CST);
+  res.itens = itens.out;
+  res.totalXml = itens.totalXml.trim();
+  for (const it of itens.out) {
+    if (!it.prodCod || !it.codigo) res.travas.push(`Produto sem associação: ${it.desc}`);
+    else if (!it.unid || it.unid === "0") res.travas.push(`Produto sem unidade de compra: ${it.desc}`);
+    const cst = String(it.cst).padStart(2, "0");
+    if (!CFOP_POR_CST[cst]) res.travas.push(`CST ${it.cst} sem regra de CFOP: ${it.desc}`);
+  }
+  await foto("N1. Ajustes da nota " + alvo, JSON.stringify(itens.out.map((i) => ({ item: i.k, nota: i.desc, linx: i.prodDsc, cod: i.codigo, unid: i.unid, fator: i.fator, cst: i.cst, cfop: i.cfop })), null, 1));
+  if (res.travas.length) {
+    await fr.evaluate(() => document.getElementById("btn_CancelarImportacao").click()).catch(() => {});
+    await esperar(1500);
+    await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+    await esperar(1500);
+    res.etapa = "parado nas travas (nada gravado)";
+    return res;
+  }
+  // CFOP de entrada conforme o CST (60 → 1403, 00 → 1102), só onde estiver vazio
+  for (const it of itens.out) {
+    if (it.cfop && it.cfop !== "0") continue;
+    const alvoCfop = CFOP_POR_CST[String(it.cst).padStart(2, "0")];
+    const r = await comboLinx(fr, "#cmbImpNFeCfopCod_" + it.k, alvoCfop, 6);
+    if (!r) res.travas.push(`Não consegui escolher o CFOP ${alvoCfop} no item ${it.desc}`);
+  }
+  if (res.travas.length) {
+    await fr.evaluate(() => document.getElementById("btn_CancelarImportacao").click()).catch(() => {});
+    await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+    res.etapa = "parado no CFOP (nada gravado)";
+    return res;
+  }
+  await foto("N2. CFOP preenchido");
+  // Importar os dados para o formulário
+  await fr.evaluate(() => document.getElementById("btn_FinalizarImportacao").click());
+  let carregou = false;
+  for (let i = 0; i < 120 && !carregou; i++) {
+    await esperar(500);
+    carregou = await fr.evaluate(() => { const d = document.getElementById("divImportarModeloNFe"); const t = document.getElementById("txtVeDoValLiq"); return (!d || d.offsetParent === null) && !!t && t.value.trim() !== ""; }).catch(() => false);
+  }
+  await foto("N3. Depois de Importar" + (carregou ? "" : " (formulário não preencheu em 60 s)"));
+  if (!carregou) throw new Error("depois de Importar o formulário não foi preenchido");
+  res.etapa = "formulario";
+ 
+  // Data e hora de entrada (dia/hora em que a mercadoria chegou)
+  const [dia, hora] = dataEntrada.split(" ");
+  for (const [id, val] of [["txtDataEntradaSaida", dia], ["txtHoraEntradaSaida", hora]]) {
+    const campo = fr.locator("#" + id);
+    await campo.fill(val).catch(() => {});
+    if ((await campo.inputValue().catch(() => "")) !== val) {
+      await campo.click({ clickCount: 3 }).catch(() => {});
+      await campo.press("Control+A").catch(() => {});
+      await campo.press("Backspace").catch(() => {});
+      await campo.pressSequentially(val.replace(/\D/g, ""), { delay: 40 }).catch(() => {});
+    }
+    await campo.press("Tab").catch(() => {});
+    await esperar(800);
+  }
+  // Pagamento À vista / Conta Compras a Vista
+  const pg = await comboLinx(fr, "#cmbVeDoIndTipPgt", "vista", 10);
+  const ct = await comboLinx(fr, "#cmbPlCoCod", "Compras a Vista", 10);
+  if (!pg) res.travas.push("Não consegui escolher Pagamento = À vista");
+  if (!ct) res.travas.push("Não consegui escolher Conta = Compras a Vista");
+  const conf = await fr.evaluate(() => ({
+    total: (document.getElementById("txtVeDoValLiq") || {}).value, entrada: (document.getElementById("txtDataEntradaSaida") || {}).value,
+    hora: (document.getElementById("txtHoraEntradaSaida") || {}).value, emissao: (document.getElementById("txtVeDoDtaEms") || {}).value,
+  }));
+  res.formulario = conf;
+  const num = (x) => parseFloat(String(x || "").replace(/\./g, "").replace(",", ".")) || 0;
+  if (Math.abs(num(conf.total) - num(res.totalXml)) > 0.05) res.travas.push(`Total no formulário (${conf.total}) diferente do XML (${res.totalXml})`);
+  if (conf.entrada !== dia) res.travas.push(`Data de entrada não ficou certa (${conf.entrada})`);
+  await nav.salvarPaginas("n-formulario").catch(() => {});
+  await foto("N4. Formulário pronto para salvar", JSON.stringify({ ...conf, pagamento: pg, conta: ct, travas: res.travas }, null, 1));
+  if (res.travas.length || !gravar) {
+    await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+    await esperar(2000);
+    res.etapa = res.travas.length ? "parado nas travas do formulário (nada gravado)" : "ensaio completo (nada gravado)";
+    await foto("N5. Cancelado – nada gravado");
+    return res;
+  }
+  // SALVAR
+  const antes = nav.alertas.length;
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkSalva").click());
+  await esperar(8000);
+  res.alertasSalvar = nav.alertas.slice(antes);
+  await foto("N5. Depois de Salvar", JSON.stringify(res.alertasSalvar));
+  await nav.salvarPaginas("n-depois-salvar").catch(() => {});
+  res.etapa = "salvar clicado";
+  return res;
+}
+ 
 async function lerLancadas(nav, foto) {
   await abrirNotasFiscais(nav, foto);
  
@@ -411,7 +567,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -595,6 +751,23 @@ export async function lerManifestacao() {
     // no diagnóstico, guarda o código da tela de Manifestação para conferência
     if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
  
+    if ((env.MODO || "").trim() === "lancar") {
+      const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+      const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
+      try {
+        lanc = await lancarNota(nav, foto, (env.NOTA || "").trim(), (env.GRAVAR || "").trim() === "sim", dataEnt);
+        if (lanc.etapa === "salvar clicado") {
+          // conferir na lista de notas lançadas
+          const l = await lerLancadas(nav, foto).catch((e) => ({ erro: String(e) }));
+          lanc.conferencia = l;
+          lanc.gravada = !!(l.lista || []).find((x) => String(parseInt(x.numero, 10)) === String(parseInt(lanc.nota, 10)));
+        }
+      } catch (e4) {
+        lanc = { nota: env.NOTA, erro: String(e4 && e4.message ? e4.message : e4) };
+        await nav.salvarPaginas("lancar-erro").catch(() => {});
+        await foto("ERRO ao lançar: " + lanc.erro).catch(() => {});
+      }
+    }
     if ((env.MODO || "").trim() === "mapear") {
       try {
         mapa = await mapearLancamento(nav, foto);
@@ -625,7 +798,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc };
 }
  
 // ---------- mensagens ----------
@@ -693,6 +866,22 @@ async function main() {
     process.exit(1);
   }
  
+  if (modo === "lancar") {
+    const L = r.lanc || {};
+    const linhas = [];
+    if (L.erro) linhas.push(`❌ Robô de notas: erro ao lançar a nota ${L.nota}: ${L.erro}`);
+    else if (L.gravada) linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
+    else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas ela não apareceu na lista de lançadas. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
+    else {
+      linhas.push(`🧪 Nota ${L.nota}: ${L.etapa}.`);
+      for (const t of L.travas || []) linhas.push(`• ${t}`);
+    }
+    const texto = linhas.join("\n");
+    salvarDiagnostico({ ...r, novas: [], texto }, L.erro ? "lançar: " + L.erro : "");
+    console.log(texto);
+    if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
+    return;
+  }
   if (modo === "mapear") {
     salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear: " + r.mapa.erro : "");
     console.log("Mapeamento:", JSON.stringify(r.mapa));
