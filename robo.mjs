@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 10)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 11)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -418,9 +418,18 @@ export async function lerManifestacao() {
     await foto(`0. Abrindo ${LINX_URL}`, JSON.stringify({ erroNavegador: r0.erro, ...(await nav.estado()) }, null, 1));
     if (r0.erro) throw new Error("não consegui abrir o Linx: " + r0.erro);
     let temLogin = false, voltas = 0, cliques = 0;
-    for (let i = 0; i < 120 && !temLogin; i++) {
+    for (let i = 0; i < 180 && !temLogin; i++) {
       temLogin = await nav.janelaComSenha();
       if (temLogin) break;
+      // às vezes a tela de login (que vem de front.linxemporio.com.br) não carrega: recomeça pela entrada do Linx
+      if (i === 60 || i === 120) {
+        await foto(`0a. Login não carregou em ${i / 2} s – tentando de novo`);
+        for (const p of context.pages().slice(1)) await p.close().catch(() => {});
+        nav.page = context.pages()[0];
+        await nav.ir(LINX_BASE + "index.htm");
+        await esperar(2000);
+        continue;
+      }
       const url = nav.page.isClosed() ? "" : nav.page.url();
       if (/index_erro/i.test(url) && voltas < 3) {
         // "Este site não foi aberto da maneira correta" → faz o que o botão "Clique aqui para iniciar" faz
@@ -440,7 +449,7 @@ export async function lerManifestacao() {
     }
     if (!temLogin) {
       const janelas = await nav.salvarPaginas("login");
-      await foto("0b. Tela depois de esperar 60 s", JSON.stringify({ ...(await nav.estado()), janelas, abertas: context.pages().map((p) => (p.isClosed() ? "fechada" : p.url())) }, null, 1));
+      await foto("0b. Tela depois de esperar 90 s", JSON.stringify({ ...(await nav.estado()), janelas, abertas: context.pages().map((p) => (p.isClosed() ? "fechada" : p.url())) }, null, 1));
       throw new Error("a tela de login do Linx não abriu (veja o passo 0b)");
     }
     await foto("0c. Tela de login do Linx", JSON.stringify(await nav.estado(), null, 1));
