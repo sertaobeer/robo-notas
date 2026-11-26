@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 13)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 14)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -402,6 +402,8 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
       out.push({
         k, desc: tip ? tip.getAttribute("title") : "", prodCod: v("hidImpNFeProdCod_" + k), codigo: v("txtImpNFeProdCodEan_" + k),
         prodDsc: v("hidImpNFeProdDsc_" + k), unid: v("cmbImpNFeUnidCodCompra_" + k), fator: v("txtImpNFeFtrCon_" + k),
+        unidNome: (() => { const e = document.getElementById("cmbImpNFeUnidCodCompra_" + k); return e && e.selectedIndex >= 0 ? e.options[e.selectedIndex].text.trim() : ""; })(),
+        vlrUnit: v("hidImpNFeVlrUnit_" + k),
         cst: v("hidImpNFeImpoCod_" + k), cfop: v("cmbImpNFeCfopCod_" + k), qtd: v("hidImpNFeQtdEncom_" + k), total: v("hidImpNFeVlrTotal_" + k),
       });
     }
@@ -412,10 +414,14 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
   for (const it of itens.out) {
     if (!it.prodCod || !it.codigo) res.travas.push(`Produto sem associação: ${it.desc}`);
     else if (!it.unid || it.unid === "0") res.travas.push(`Produto sem unidade de compra: ${it.desc}`);
+    // embalagem (caixa, fardo, pack...) com fator 1 = o estoque entraria em caixas e não em unidades
+    const fat = parseFloat(String(it.fator || "0").replace(",", ".")) || 0;
+    if (it.prodCod && /CAIXA|FARDO|PACK|PACOTE|DISPLAY|BANDEJA|DUZIA|DÚZIA|ENGRADADO|CX|FD/i.test(it.unidNome) && fat <= 1)
+      res.travas.push(`Fator suspeito: ${it.desc} → ${it.prodDsc} está como ${it.unidNome} com fator ${it.fator} (o estoque entraria 1 por caixa)`);
     const cst = String(it.cst).padStart(2, "0");
     if (!CFOP_POR_CST[cst]) res.travas.push(`CST ${it.cst} sem regra de CFOP: ${it.desc}`);
   }
-  await foto("N1. Ajustes da nota " + alvo, JSON.stringify(itens.out.map((i) => ({ item: i.k, nota: i.desc, linx: i.prodDsc, cod: i.codigo, unid: i.unid, fator: i.fator, cst: i.cst, cfop: i.cfop })), null, 1));
+  await foto("N1. Ajustes da nota " + alvo, JSON.stringify(itens.out.map((i) => ({ item: i.k, nota: i.desc, linx: i.prodDsc, cod: i.codigo, unid: i.unidNome, fator: i.fator, qtd: i.qtd, vlrUnit: i.vlrUnit, cst: i.cst, cfop: i.cfop })), null, 1));
   if (res.travas.length) {
     await fr.evaluate(() => document.getElementById("btn_CancelarImportacao").click()).catch(() => {});
     await esperar(1500);
