@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 24)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 25)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -761,6 +761,11 @@ export async function lerManifestacao() {
     await esperar(4000);
     await foto("3. Depois do login");
  
+    // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
+    // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
+    const pularManifestacao = ["lancar", "auto", "mapear"].includes((env.MODO || "").trim());
+    if (pularManifestacao) await foto("4. Modo de lançamento: pulo a Manifestação e vou direto às Notas Fiscais");
+    else {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
     if (!(await nav.js(`NA_MAN()`).catch(() => false))) {
       if (!(await abrirMenu(nav, "NF-e"))) await foto("4. Menu não abriu");
@@ -856,6 +861,7 @@ export async function lerManifestacao() {
     if (!notas.length) {
       const q = await nav.js(`(()=>{let m=0;for(const d of D()){const k=(d.body?d.body.innerText:'').match(/\\b\\d{44}\\b/g);if(k)m+=k.length;}return m;})()`).catch(() => 0);
       if (q > 0) throw new Error(`a lista mostra ${q} chave(s) de nota, mas não consegui ler as linhas`);
+    }
     }
     // no diagnóstico, guarda o código da tela de Manifestação para conferência
     if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
