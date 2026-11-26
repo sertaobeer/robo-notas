@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 14)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 16)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -521,28 +521,29 @@ async function lerLancadas(nav, foto) {
   }
   await esperar(1000);
  
-  // período: últimos DIAS dias (padrão 30)
-  const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "30", 10) || 30));
+  // período: últimos DIAS dias (padrão 30) – campos da janela de pesquisa: txtDataPeriodoIni / txtDataPeriodoFim
+  const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "45", 10) || 45));
   const de = br(hojeFortaleza(-dias));
   const ate = br(hojeFortaleza(0));
-  for (const fr of nav.page.frames()) {
-    const idx = await fr.evaluate(() => {
-      if (!document.body || !/PESQUISAR NOTA FISCAL/i.test(document.body.innerText)) return null;
-      return [...document.querySelectorAll("input")].map((i, k) => (i.offsetParent && /^\d{2}\/\d{2}\/\d{4}$/.test(i.value) ? k : -1)).filter((k) => k >= 0);
-    }).catch(() => null);
-    if (!idx || idx.length < 2) continue;
-    for (const [k, valor] of [[idx[0], de], [idx[1], ate]]) {
-      const campo = fr.locator("input").nth(k);
-      await campo.fill(valor).catch(() => {});
-      if ((await campo.inputValue().catch(() => "")) !== valor) {
-        await campo.click({ clickCount: 3 }).catch(() => {});
-        await campo.press("Control+A").catch(() => {});
-        await campo.press("Backspace").catch(() => {});
-        await campo.pressSequentially(valor.replace(/\D/g, ""), { delay: 40 }).catch(() => {});
-      }
-      await campo.press("Tab").catch(() => {});
+  let frP = null;
+  for (let i = 0; i < 20 && !frP; i++) {
+    for (const fr of nav.page.frames()) {
+      if (await fr.evaluate(() => !!document.getElementById("txtDataPeriodoIni")).catch(() => false)) { frP = fr; break; }
     }
-    break;
+    if (!frP) await esperar(500);
+  }
+  if (!frP) throw new Error("não achei os campos de data da janela Pesquisar Nota Fiscal");
+  await frP.evaluate(() => { for (const id of ["txtNumeroNota"]) { const e = document.getElementById(id); if (e) e.value = ""; } }).catch(() => {});
+  for (const [id, valor] of [["txtDataPeriodoIni", de], ["txtDataPeriodoFim", ate]]) {
+    const campo = frP.locator("#" + id);
+    await campo.fill(valor).catch(() => {});
+    if ((await campo.inputValue().catch(() => "")) !== valor) {
+      await campo.click({ clickCount: 3 }).catch(() => {});
+      await campo.press("Control+A").catch(() => {});
+      await campo.press("Backspace").catch(() => {});
+      await campo.pressSequentially(valor.replace(/\D/g, ""), { delay: 40 }).catch(() => {});
+    }
+    await campo.press("Tab").catch(() => {});
   }
   await clicarTexto(nav, "OK", { tentativas: 6 });
   // esperar a lista
@@ -581,7 +582,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null, lanc = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -766,6 +767,44 @@ export async function lerManifestacao() {
     // no diagnóstico, guarda o código da tela de Manifestação para conferência
     if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("manifestacao").catch(() => {});
  
+    if ((env.MODO || "").trim() === "auto") {
+      // lançamento automático das notas da fila.json (chegaram pela foto do grupo, estão no Linx e não foram lançadas)
+      auto = { resultados: [], esperando: [] };
+      let fila = [];
+      try {
+        const f = JSON.parse(fs.readFileSync("fila.json", "utf8"));
+        fila = f.fila || [];
+        auto.esperando = f.esperando_linx || [];
+      } catch (e) {
+        auto.erro = "não achei a fila.json";
+      }
+      const gravar = (env.GRAVAR || "").trim() === "sim";
+      for (const item of fila.slice(0, 8)) {
+        let r1;
+        try {
+          r1 = await lancarNota(nav, foto, item.numero, gravar, item.data);
+        } catch (e5) {
+          r1 = { nota: item.numero, erro: String(e5 && e5.message ? e5.message : e5) };
+          await nav.salvarPaginas("auto-erro-" + item.numero).catch(() => {});
+          await foto("ERRO na nota " + item.numero + ": " + r1.erro).catch(() => {});
+          // tenta sair de qualquer janela aberta sem gravar
+          const frx = await frameNF(nav);
+          if (frx) {
+            await frx.evaluate(() => { const b = document.getElementById("btn_CancelarImportacao"); if (b && b.offsetParent) b.click(); }).catch(() => {});
+            await frx.evaluate(() => { const b = document.getElementById("dToolbar_lnkCancela"); if (b) b.click(); }).catch(() => {});
+          }
+        }
+        r1.fornecedor = item.fornecedor;
+        r1.chegou = item.data;
+        auto.resultados.push(r1);
+      }
+      if (gravar && auto.resultados.some((x) => x.etapa === "salvar clicado")) {
+        const l = await lerLancadas(nav, foto).catch(() => null);
+        for (const x of auto.resultados) {
+          if (x.etapa === "salvar clicado") x.gravada = !!(l && l.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(x.nota, 10)));
+        }
+      }
+    }
     if ((env.MODO || "").trim() === "lancar") {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
@@ -813,7 +852,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa, lanc };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto };
 }
  
 // ---------- mensagens ----------
@@ -882,6 +921,29 @@ async function main() {
     process.exit(1);
   }
  
+  if (modo === "auto") {
+    const A = r.auto || { resultados: [], esperando: [] };
+    const gravar = (env.GRAVAR || "").trim() === "sim";
+    const L = [gravar ? "🤖 *Lançamento automático de notas*" : "🧪 *Lançamento automático (ensaio – nada gravado)*", ""];
+    const ok = A.resultados.filter((x) => x.gravada);
+    const ens = A.resultados.filter((x) => !x.erro && !x.gravada && /ensaio completo/.test(x.etapa || ""));
+    const trav = A.resultados.filter((x) => !x.erro && !x.gravada && !/ensaio completo/.test(x.etapa || ""));
+    const err = A.resultados.filter((x) => x.erro);
+    if (A.erro) L.push("⚠️ " + A.erro);
+    if (!A.resultados.length) L.push("Nenhuma nota para lançar agora (todas as que chegaram já foram lançadas ou ainda não estão no Linx).");
+    for (const x of ok) L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
+    for (const x of ens) L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
+    for (const x of trav) { L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); if (x.etapa === "salvar clicado") L.push(`   • Salvei, mas não apareceu na lista. Alertas: ${(x.alertasSalvar || []).join(" | ")}`); }
+    for (const x of err) L.push(`❌ ${x.fornecedor} nº ${x.nota} – erro: ${x.erro}`);
+    if (A.esperando.length) { L.push(""); L.push(`⏳ Chegaram mas ainda não aparecem no Linx: ${A.esperando.map((e) => `${e.fornecedor} ${e.numero} (${e.data})`).join(", ")}`); }
+    const texto = L.join("\n");
+    salvarDiagnostico({ ...r, novas: [], texto }, "");
+    console.log(texto);
+    const destinos = [env.LEMBRETE_ID];
+    if (gravar && (env.AVISAR_GRUPO || "").trim() === "sim" && env.DESTINO_ID && (ok.length || trav.length || err.length)) destinos.push(env.DESTINO_ID);
+    for (const d of destinos) if (d) await enviarWhatsApp(texto, d).catch((e) => console.error("WhatsApp:", e.message));
+    return;
+  }
   if (modo === "lancar") {
     const L = r.lanc || {};
     const linhas = [];
