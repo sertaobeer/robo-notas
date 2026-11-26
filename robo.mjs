@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 23)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 24)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -199,14 +199,25 @@ async function esperarTexto(nav, texto, tentativas = 30) {
  
 // Lê a lista de notas de ENTRADA já lançadas (Operações → Fiscal → Notas Fiscais → lupa "Pesquisar Nota Fiscal").
 // Só pesquisa: não abre, não altera e não grava nenhuma nota.
+// abre o menu ☰ da esquerda; o Linx às vezes demora a responder logo depois do login, então tenta por até ~60 s
+async function abrirMenu(nav, itemEsperado, forcarClique = false) {
+  for (let t = 0; t < 15; t++) {
+    if (!(forcarClique && t === 0) && (await nav.js(`!!ACHAR(${JSON.stringify(itemEsperado)},true,'')`).catch(() => false))) return true;
+    await nav.page.mouse.click(34, 92).catch(() => {});
+    await esperar(1500);
+    if (await nav.js(`!!ACHAR(${JSON.stringify(itemEsperado)},true,'')`).catch(() => false)) return true;
+    await nav.js(`(()=>{const e=document.elementFromPoint(34,92);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
+    await esperar(1500);
+    if (await nav.js(`!!ACHAR(${JSON.stringify(itemEsperado)},true,'')`).catch(() => false)) return true;
+    await nav.page.keyboard.press("Escape").catch(() => {});
+    await esperar(1000);
+  }
+  return false;
+}
+ 
 async function abrirNotasFiscais(nav, foto) {
   // abrir o menu ☰ e ir em Operações → Fiscal → Notas Fiscais
-  await nav.page.mouse.click(34, 92).catch(() => {});
-  await esperar(1200);
-  if (!(await nav.js(`!!ACHAR('Operações',true,'')`).catch(() => false))) {
-    await nav.js(`(()=>{const e=document.elementFromPoint(34,92);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
-    await esperar(1200);
-  }
+  await abrirMenu(nav, "Operações", true);
   await clicarTexto(nav, "Operações");
   await esperar(800);
   await clicarTexto(nav, "Fiscal");
@@ -752,15 +763,7 @@ export async function lerManifestacao() {
  
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
     if (!(await nav.js(`NA_MAN()`).catch(() => false))) {
-      if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
-        // ícone ☰ (Menu) na barra roxa da esquerda
-        await nav.page.mouse.click(34, 92).catch(() => {});
-        await esperar(1200);
-        if (!(await nav.js(`!!ACHAR('NF-e',true,'')`).catch(() => false))) {
-          await nav.js(`(()=>{const e=document.elementFromPoint(34,92);if(!e||/^(IFRAME|FRAME|HTML|BODY)$/.test(e.tagName))return false;return CLICAR(e);})()`).catch(() => {});
-          await esperar(1200);
-        }
-      }
+      if (!(await abrirMenu(nav, "NF-e"))) await foto("4. Menu não abriu");
       await foto("4. Menu aberto");
       await clicarTexto(nav, "NF-e");
       await esperar(900);
