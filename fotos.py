@@ -295,7 +295,7 @@ def modo_status(so_fila=False):
         fila = [{"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
                  "chave": n["chave"], "data": f"{n['dt']:%d/%m/%Y %H:%M}", "quem": n["quem"]}
                 for n in sorted(pendentes, key=lambda x: x["dt"]) if n["chave"] in manifesto]
-        esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}"}
+        esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}", "chave": n["chave"]}
                      for n in pendentes if n["chave"] not in manifesto]
         with open("fila.json", "w", encoding="utf-8") as f:
             json.dump({"fila": fila, "esperando_linx": esperando}, f, ensure_ascii=False, indent=1)
