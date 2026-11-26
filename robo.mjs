@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 17)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 19)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -80,7 +80,7 @@ class Navegador {
       if (m.type() === "error" && this.erros.length < 40) this.erros.push(m.text().slice(0, 200));
     });
     p.on("dialog", (d) => {
-      this.alertas.push(d.message());
+      this.alertas.push(d.message() + (this.passo ? ` [no passo: ${this.passo}]` : ""));
       d.accept().catch(() => {});
     });
     p.on("close", () => {
@@ -309,7 +309,9 @@ async function mapearLancamento(nav, foto) {
   let abriu = false;
   if (alvo) {
     await comboLinx(fr, "#" + opcoes.id, alvo);
-    await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
+    await esperar(1500);
+    // botão "Importar Arquivo Selecionado" da NF-e (id btnImportarNFe) – existe outro igual para CT-e, por isso pelo id
+    await fr.evaluate(() => document.getElementById("btnImportarNFe").click());
     // esperar o Linx terminar de "Buscar dados XML" e montar a lista de produtos da janela de Ajustes
     for (let i = 0; i < 180 && !abriu; i++) {
       await esperar(500);
@@ -345,7 +347,7 @@ async function mapearLancamento(nav, foto) {
 // Data/Hora de Entrada → Pagamento À vista / Conta Compras a Vista → Salvar.
 // TRAVAS: não grava se algum produto não estiver associado, se faltar unidade, se o CST não for 60/00
 // ou se o total da nota no formulário não bater com o total do XML. Com GRAVAR=nao faz tudo e CANCELA no fim.
-const CFOP_POR_CST = { "60": "1403", "00": "1102" };
+const CFOP_POR_CST = { "60": "1403", "00": "1403" }; // igual à Maria: até o Trident (CST 00) entra com 1403
  
 async function abrirFormularioEntrada(nav, foto, fr) {
   await fr.evaluate(() => document.getElementById("dToolbar_lnkInclui").click());
@@ -378,8 +380,10 @@ async function lerPendentesImportar(nav, foto) {
   return (lista || []).map((t) => { const [numero, serie, data] = t.split(" - "); return { numero: String(parseInt(numero, 10)), serie, data }; });
 }
  
-async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
-  const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], itens: [] };
+async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = "") {
+  const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], avisos: [], itens: [] };
+  chave = String(chave || "").replace(/\D/g, "");
+  if (chave.length !== 44) chave = "";
   await abrirNotasFiscais(nav, foto);
   const fr = await frameNF(nav);
   if (!fr) throw new Error("não achei a tela Notas Fiscais");
@@ -391,7 +395,19 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
     if (!lista) await esperar(500);
   }
   res.disponiveis = lista;
-  const alvo = (lista || []).find((t) => t.split(" - ")[0] === String(parseInt(numeroAlvo, 10)));
+  // mesma numeração pode existir em fornecedores diferentes: com a chave, confere também a série e o mês/ano de emissão
+  let candidatas = (lista || []).filter((t) => t.split(" - ")[0] === String(parseInt(numeroAlvo, 10)));
+  if (chave && candidatas.length) {
+    const serieCh = String(parseInt(chave.slice(22, 25), 10)), aamm = chave.slice(2, 6);
+    const certas = candidatas.filter((t) => {
+      const [, se, dt] = t.split(" - ");
+      const m = /(\d{2})\/(\d{2})\/(\d{4})/.exec(dt || "");
+      return String(parseInt(se, 10)) === serieCh && (!m || m[3].slice(2) + m[2] === aamm);
+    });
+    candidatas = certas;
+  }
+  if (candidatas.length > 1) res.avisos.push(`Há ${candidatas.length} notas nº ${numeroAlvo} em "NF-e importar"; conferi pela chave.`);
+  const alvo = candidatas[0];
   if (!alvo) {
     res.etapa = "nota não está em NF-e importar";
     res.travas.push(`A nota ${numeroAlvo} não aparece em "NF-e importar" (ainda não chegou no Linx ou já foi lançada).`);
@@ -399,7 +415,9 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
     return res;
   }
   await comboLinx(fr, "#cmbHiGACod", alvo);
-  await clicarTexto(nav, "IMPORTAR ARQUIVO SELECIONADO", { exato: false, tentativas: 6 });
+  await esperar(1500);
+    // botão "Importar Arquivo Selecionado" da NF-e (id btnImportarNFe) – existe outro igual para CT-e, por isso pelo id
+    await fr.evaluate(() => document.getElementById("btnImportarNFe").click());
   let abriu = false;
   for (let i = 0; i < 180 && !abriu; i++) {
     await esperar(500);
@@ -438,6 +456,13 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
     const cst = String(it.cst).padStart(2, "0");
     if (!CFOP_POR_CST[cst]) res.travas.push(`CST ${it.cst} sem regra de CFOP: ${it.desc}`);
   }
+  const porProduto = {};
+  for (const it of itens.out) if (it.prodCod) (porProduto[it.prodCod] = porProduto[it.prodCod] || []).push(it);
+  for (const grupo of Object.values(porProduto)) {
+    // dois itens da nota no mesmo produto do Linx: normal se forem o mesmo produto em linhas separadas; suspeito se as descrições da nota forem diferentes
+    const descs = [...new Set(grupo.map((g) => g.desc))];
+    if (descs.length > 1) res.travas.push(`Itens diferentes da nota associados ao MESMO produto do Linx (${grupo[0].prodDsc}): ${descs.join(" / ")} – confira a associação`);
+  }
   await foto("N1. Ajustes da nota " + alvo, JSON.stringify(itens.out.map((i) => ({ item: i.k, nota: i.desc, linx: i.prodDsc, cod: i.codigo, unid: i.unidNome, fator: i.fator, qtd: i.qtd, vlrUnit: i.vlrUnit, cst: i.cst, cfop: i.cfop })), null, 1));
   if (res.travas.length) {
     await fr.evaluate(() => document.getElementById("btn_CancelarImportacao").click()).catch(() => {});
@@ -447,7 +472,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
     res.etapa = "parado nas travas (nada gravado)";
     return res;
   }
-  // CFOP de entrada conforme o CST (60 → 1403, 00 → 1102), só onde estiver vazio
+  // CFOP de entrada conforme o CST (60 e 00 → 1403, como a Maria lança), só onde estiver vazio
   for (const it of itens.out) {
     if (it.cfop && it.cfop !== "0") continue;
     const alvoCfop = CFOP_POR_CST[String(it.cst).padStart(2, "0")];
@@ -471,6 +496,21 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
   await foto("N3. Depois de Importar" + (carregou ? "" : " (formulário não preencheu em 60 s)"));
   if (!carregou) throw new Error("depois de Importar o formulário não foi preenchido");
   res.etapa = "formulario";
+  const ident = await fr.evaluate(() => {
+    const s = document.getElementById("cmbGeneCodFor");
+    const o = s && s.selectedIndex >= 0 ? s.options[s.selectedIndex] : null;
+    const p = document.getElementById("cmbVeDoIndTipPgt");
+    return {
+      chave: String((document.getElementById("txtVeDoChv") || {}).value || "").replace(/\D/g, ""),
+      fornecedor: o ? o.text.trim() : "", cnpj: o ? String(o.getAttribute("genecnpjcpf") || "") : "",
+      pagamentoProposto: p && p.selectedIndex >= 0 ? p.options[p.selectedIndex].text.trim() : "",
+    };
+  }).catch(() => ({}));
+  res.identificacao = ident;
+  if (chave && ident.chave && ident.chave !== chave) res.travas.push(`A nota aberta no Linx tem outra chave (${ident.chave}) – não é a da foto (${chave})`);
+  if (chave && ident.cnpj && ident.cnpj !== chave.slice(6, 20)) res.travas.push(`Fornecedor no Linx (${ident.fornecedor}) não bate com o CNPJ da chave da foto`);
+  if (!ident.cnpj) res.travas.push("O Linx não preencheu o fornecedor da nota");
+  if (/prazo/i.test(ident.pagamentoProposto || "")) res.avisos.push(`O Linx sugeriu Pagamento "${ident.pagamentoProposto}" (a nota tem boleto/duplicata); o robô usa À vista / Compras a Vista, o padrão da loja`);
  
   // Data e hora de entrada (dia/hora em que a mercadoria chegou)
   const [dia, hora] = dataEntrada.split(" ");
@@ -511,7 +551,20 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
   // SALVAR
   const antes = nav.alertas.length;
   await fr.evaluate(() => document.getElementById("dToolbar_lnkSalva").click());
-  await esperar(8000);
+  // espera a gravação terminar: some o "Validações Finais" e aparece o botão Excluir (só existe em nota já gravada), ou o Linx mostra um aviso
+  let fim = "";
+  for (let i = 0; i < 180 && !fim; i++) {
+    await esperar(500);
+    if (nav.alertas.length > antes && i > 4) { fim = "aviso"; break; }
+    fim = await fr.evaluate(() => {
+      const vis = (e) => !!e && e.offsetParent !== null && getComputedStyle(e).visibility !== "hidden";
+      const proc = /Valida[cç][oõ]es Finais|Processando|Aguarde/i.test(document.body.innerText) && [...document.querySelectorAll("div,span")].some((e) => vis(e) && /Valida[cç][oõ]es Finais/i.test(e.innerText || "") && (e.innerText || "").length < 200);
+      if (proc) return "";
+      return [...document.querySelectorAll("#dToolbar_lnkExclui")].some(vis) ? "gravou" : "";
+    }).catch(() => "");
+  }
+  res.fimSalvar = fim || "tempo esgotado (90 s)";
+  await esperar(1500);
   res.alertasSalvar = nav.alertas.slice(antes);
   await foto("N5. Depois de Salvar", JSON.stringify(res.alertasSalvar));
   await nav.salvarPaginas("n-depois-salvar").catch(() => {});
@@ -519,7 +572,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
   return res;
 }
  
-async function lerLancadas(nav, foto) {
+async function lerLancadas(nav, foto, numeroNota = "") {
   await abrirNotasFiscais(nav, foto);
  
   // clicar na lupa (Pesquisar) – botão dToolbar_lnkPesquisa
@@ -550,7 +603,7 @@ async function lerLancadas(nav, foto) {
     if (!frP) await esperar(500);
   }
   if (!frP) throw new Error("não achei os campos de data da janela Pesquisar Nota Fiscal");
-  await frP.evaluate(() => { for (const id of ["txtNumeroNota"]) { const e = document.getElementById(id); if (e) e.value = ""; } }).catch(() => {});
+  await frP.evaluate((n) => { const e = document.getElementById("txtNumeroNota"); if (e) e.value = n; }, numeroNota ? String(parseInt(numeroNota, 10)) : "").catch(() => {});
   for (const [id, valor] of [["txtDataPeriodoIni", de], ["txtDataPeriodoFim", ate]]) {
     const campo = frP.locator("#" + id);
     await campo.fill(valor).catch(() => {});
@@ -562,7 +615,8 @@ async function lerLancadas(nav, foto) {
     }
     await campo.press("Tab").catch(() => {});
   }
-  await clicarTexto(nav, "OK", { tentativas: 6 });
+  const clicouOk = await frP.evaluate(() => { const b = document.getElementById("btnPesquisar"); if (!b) return false; b.click(); return true; }).catch(() => false);
+  if (!clicouOk) await clicarTexto(nav, "OK", { tentativas: 6 });
   // esperar a lista
   for (let i = 0; i < 40; i++) {
     await esperar(750);
@@ -581,7 +635,18 @@ async function lerLancadas(nav, foto) {
       out.push({numero:t[0],serie:t[1]||'',operacao:t.find(x=>/compra|transfer|devolu|entrada|retorno|bonifica/i.test(x))||'',
         remetente:t[dts[0]-1]||'',emissao:t[dts[0]].slice(0,10),entrada:t[dts[1]].slice(0,16),valor:t[t.length-1]});}
     return out;})()`) || [];
-  return { de, ate, lista };
+  const paginas = await frP.evaluate(() => { const e = document.getElementById("dtgLista_IdPages"); return e ? String(e.value || e.innerText || "") : ""; }).catch(() => "");
+  return { de, ate, lista, numeroNota, paginas };
+}
+ 
+// confirma a gravação de uma nota: saiu da fila "NF-e importar" e/ou aparece na pesquisa pelo número
+async function confirmarGravacao(nav, foto, numero) {
+  const n = String(parseInt(numero, 10));
+  const out = { saiuDaFila: null, naPesquisa: null };
+  try { const p = await lerPendentesImportar(nav, foto); out.saiuDaFila = !p.some((x) => x.numero === n); } catch (e) { out.erroFila = String(e.message || e); }
+  try { const l = await lerLancadas(nav, foto, n); out.naPesquisa = (l.lista || []).some((x) => String(parseInt(x.numero, 10)) === n); out.linha = (l.lista || []).find((x) => String(parseInt(x.numero, 10)) === n) || null; } catch (e) { out.erroPesquisa = String(e.message || e); }
+  out.gravada = out.naPesquisa === true || (out.naPesquisa === null && out.saiuDaFila === true);
+  return out;
 }
  
 export async function lerManifestacao() {
@@ -597,7 +662,7 @@ export async function lerManifestacao() {
   });
   const page = await context.newPage();
   const nav = new Navegador(context, page);
-  const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
+  const foto = async (nome, info) => { nav.passo = nome; passos.push({ nome, info, img: await nav.foto().catch(() => "") }); };
   let notas = [];
   let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null;
   try {
@@ -803,6 +868,8 @@ export async function lerManifestacao() {
         auto.erro = "não consegui ler a lista NF-e importar: " + String(e7 && e7.message ? e7.message : e7);
       }
       if (pend) {
+        const naFoto = new Set([...fila, ...(auto.esperando || [])].map((x) => String(parseInt(x.numero, 10))));
+        auto.semFoto = pend.filter((p) => !naFoto.has(p.numero));
         const nums = new Set(pend.map((p) => p.numero));
         auto.jaLancadas = fila.filter((x) => !nums.has(String(parseInt(x.numero, 10)))).length;
         fila = fila.filter((x) => nums.has(String(parseInt(x.numero, 10))));
@@ -810,7 +877,7 @@ export async function lerManifestacao() {
       for (const item of fila.slice(0, 8)) {
         let r1;
         try {
-          r1 = await lancarNota(nav, foto, item.numero, gravar, item.data);
+          r1 = await lancarNota(nav, foto, item.numero, gravar, item.data, item.chave);
         } catch (e5) {
           r1 = { nota: item.numero, erro: String(e5 && e5.message ? e5.message : e5) };
           await nav.salvarPaginas("auto-erro-" + item.numero).catch(() => {});
@@ -826,10 +893,16 @@ export async function lerManifestacao() {
         r1.chegou = item.data;
         auto.resultados.push(r1);
       }
-      if (gravar && auto.resultados.some((x) => x.etapa === "salvar clicado")) {
-        const l = await lerLancadas(nav, foto).catch(() => null);
-        for (const x of auto.resultados) {
-          if (x.etapa === "salvar clicado") x.gravada = !!(l && l.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(x.nota, 10)));
+      // conferência das gravadas: uma leitura da fila "NF-e importar" para todas; quem não saiu da fila é procurado pelo número
+      const salvas = auto.resultados.filter((x) => x.etapa === "salvar clicado");
+      if (salvas.length) {
+        let filaDepois = null;
+        try { filaDepois = new Set((await lerPendentesImportar(nav, foto)).map((p) => p.numero)); } catch (e8) { /* procura pelo número */ }
+        for (const x of salvas) {
+          const n = String(parseInt(x.nota, 10));
+          if (filaDepois && !filaDepois.has(n)) { x.conferencia = { saiuDaFila: true }; x.gravada = true; continue; }
+          x.conferencia = await confirmarGravacao(nav, foto, x.nota).catch((e) => ({ erro: String(e.message || e) }));
+          x.gravada = !!x.conferencia.gravada;
         }
       }
     }
@@ -837,12 +910,10 @@ export async function lerManifestacao() {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
       try {
-        lanc = await lancarNota(nav, foto, (env.NOTA || "").trim(), (env.GRAVAR || "").trim() === "sim", dataEnt);
+        lanc = await lancarNota(nav, foto, (env.NOTA || "").trim(), (env.GRAVAR || "").trim() === "sim", dataEnt, (env.CHAVE || "").trim());
         if (lanc.etapa === "salvar clicado") {
-          // conferir na lista de notas lançadas
-          const l = await lerLancadas(nav, foto).catch((e) => ({ erro: String(e) }));
-          lanc.conferencia = l;
-          lanc.gravada = !!(l.lista || []).find((x) => String(parseInt(x.numero, 10)) === String(parseInt(lanc.nota, 10)));
+          lanc.conferencia = await confirmarGravacao(nav, foto, lanc.nota).catch((e) => ({ erro: String(e.message || e) }));
+          lanc.gravada = !!lanc.conferencia.gravada;
         }
       } catch (e4) {
         lanc = { nota: env.NOTA, erro: String(e4 && e4.message ? e4.message : e4) };
@@ -966,11 +1037,16 @@ async function main() {
     const err = A.resultados.filter((x) => x.erro);
     if (A.erro) L.push("⚠️ " + A.erro);
     if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora: as que chegaram (foto no grupo) já foram lançadas ou ainda não estão no Linx.");
-    for (const x of ok) L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
-    for (const x of ens) L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
-    for (const x of trav) { L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); if (x.etapa === "salvar clicado") L.push(`   • Salvei, mas não apareceu na lista. Alertas: ${(x.alertasSalvar || []).join(" | ")}`); }
+    const av = (x) => { for (const a of x.avisos || []) L.push(`   ℹ️ ${a}`); };
+    for (const x of ok) { L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
+    for (const x of ens) { L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
+    for (const x of trav) {
+      if (x.etapa === "salvar clicado") { L.push(`⚠️ ${x.fornecedor} nº ${x.nota} – cliquei em Salvar, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas: ${(x.alertasSalvar || []).join(" | ") || "nenhum"}`); continue; }
+      L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); av(x);
+    }
     for (const x of err) L.push(`❌ ${x.fornecedor} nº ${x.nota} – erro: ${x.erro}`);
     if (A.esperando.length) { L.push(""); L.push(`⏳ Chegaram mas ainda não aparecem no Linx: ${A.esperando.map((e) => `${e.fornecedor} ${e.numero} (${e.data})`).join(", ")}`); }
+    if ((A.semFoto || []).length) { L.push(""); L.push(`📄 Estão no Linx para lançar, mas não achei foto de chegada no grupo (não lanço sem foto): ${A.semFoto.map((e) => `nº ${e.numero} (emitida ${e.data})`).join(", ")}`); }
     const texto = L.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, "");
     console.log(texto);
@@ -984,11 +1060,12 @@ async function main() {
     const linhas = [];
     if (L.erro) linhas.push(`❌ Robô de notas: erro ao lançar a nota ${L.nota}: ${L.erro}`);
     else if (L.gravada) linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
-    else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas ela não apareceu na lista de lançadas. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
+    else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
     else {
       linhas.push(`🧪 Nota ${L.nota}: ${L.etapa}.`);
       for (const t of L.travas || []) linhas.push(`• ${t}`);
     }
+    for (const a of L.avisos || []) linhas.push(`ℹ️ ${a}`);
     const texto = linhas.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, L.erro ? "lançar: " + L.erro : "");
     console.log(texto);
