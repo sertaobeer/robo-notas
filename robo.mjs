@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 19)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 20)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -347,7 +347,7 @@ async function mapearLancamento(nav, foto) {
 // Data/Hora de Entrada → Pagamento À vista / Conta Compras a Vista → Salvar.
 // TRAVAS: não grava se algum produto não estiver associado, se faltar unidade, se o CST não for 60/00
 // ou se o total da nota no formulário não bater com o total do XML. Com GRAVAR=nao faz tudo e CANCELA no fim.
-const CFOP_POR_CST = { "60": "1403", "00": "1403" }; // igual à Maria: até o Trident (CST 00) entra com 1403
+const CFOP_POR_CST = { "60": "1403", "00": "1403", "90": "1403", "10": "1403" }; // igual à Maria: tudo entra com 1403 (CST 90 = Donizete, venda com ST, CFOP 5403 → entrada 1403)
  
 async function abrirFormularioEntrada(nav, foto, fr) {
   await fr.evaluate(() => document.getElementById("dToolbar_lnkInclui").click());
@@ -453,7 +453,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     const fat = parseFloat(String(it.fator || "0").replace(",", ".")) || 0;
     if (it.prodCod && /CAIXA|FARDO|PACK|PACOTE|DISPLAY|BANDEJA|DUZIA|DÚZIA|ENGRADADO|CX|FD/i.test(it.unidNome) && fat <= 1)
       res.travas.push(`Fator suspeito: ${it.desc} → ${it.prodDsc} está como ${it.unidNome} com fator ${it.fator} (o estoque entraria 1 por caixa)`);
-    const cst = String(it.cst).padStart(2, "0");
+    const cst = String(it.cst).padStart(2, "0").slice(-2);
     if (!CFOP_POR_CST[cst]) res.travas.push(`CST ${it.cst} sem regra de CFOP: ${it.desc}`);
   }
   const porProduto = {};
@@ -475,7 +475,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   // CFOP de entrada conforme o CST (60 e 00 → 1403, como a Maria lança), só onde estiver vazio
   for (const it of itens.out) {
     if (it.cfop && it.cfop !== "0") continue;
-    const alvoCfop = CFOP_POR_CST[String(it.cst).padStart(2, "0")];
+    const alvoCfop = CFOP_POR_CST[String(it.cst).padStart(2, "0").slice(-2)];
     const r = await comboLinx(fr, "#cmbImpNFeCfopCod_" + it.k, alvoCfop, 6);
     if (!r) res.travas.push(`Não consegui escolher o CFOP ${alvoCfop} no item ${it.desc}`);
   }
@@ -877,6 +877,13 @@ export async function lerManifestacao() {
       for (const item of fila.slice(0, 8)) {
         let r1;
         try {
+          // proteção contra lançar duas vezes: se já existe nota lançada com esse número, não lança
+          const ja = await lerLancadas(nav, foto, item.numero).catch(() => null);
+          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(item.numero, 10)));
+          if (achou) {
+            auto.resultados.push({ nota: item.numero, fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
+            continue;
+          }
           r1 = await lancarNota(nav, foto, item.numero, gravar, item.data, item.chave);
         } catch (e5) {
           r1 = { nota: item.numero, erro: String(e5 && e5.message ? e5.message : e5) };
