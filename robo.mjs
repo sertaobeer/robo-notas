@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 20)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 23)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -617,24 +617,32 @@ async function lerLancadas(nav, foto, numeroNota = "") {
   }
   const clicouOk = await frP.evaluate(() => { const b = document.getElementById("btnPesquisar"); if (!b) return false; b.click(); return true; }).catch(() => false);
   if (!clicouOk) await clicarTexto(nav, "OK", { tentativas: 6 });
-  // esperar a lista
-  for (let i = 0; i < 40; i++) {
+  // esperar a lista (a tabela dtgLista fica no MESMO quadro dos campos de pesquisa)
+  const lerGrade = () => frP.evaluate(() => {
+    const out = [];
+    const tab = document.getElementById("dtgLista");
+    if (!tab) return out;
+    for (const tr of tab.querySelectorAll("tr")) {
+      const tds = [...tr.children].filter((e) => e.tagName === "TD");
+      if (tds.length < 8) continue;
+      const t = tds.map((td) => ((td.querySelector("span[title]") || {}).title || td.innerText || "").replace(/\s+/g, " ").trim());
+      if (!/^\d+$/.test(t[0])) continue;
+      const dts = t.map((x, k) => (/^\d{2}\/\d{2}\/\d{4}/.test(x) ? k : -1)).filter((k) => k >= 0);
+      if (dts.length < 2) continue;
+      out.push({ numero: t[0], serie: t[1] || "", operacao: t[3] || "", remetente: t[dts[0] - 1] || "", emissao: t[dts[0]].slice(0, 10), entrada: t[dts[1]].slice(0, 16), valor: t[t.length - 1] });
+    }
+    return out;
+  }).catch(() => []);
+  let lista = [];
+  for (let i = 0; i < 30; i++) {
     await esperar(750);
-    const q = await nav.js(`(()=>{const d=DOC('PESQUISAR NOTA FISCAL');if(!d)return 0;return [...d.querySelectorAll('tr')].filter(tr=>/\\d{2}\\/\\d{2}\\/\\d{4}/.test(tr.innerText)&&tr.children.length>=8).length;})()`).catch(() => 0);
-    if (q > 0) break;
+    lista = await lerGrade();
+    if (lista.length) break;
   }
   await esperar(800);
-  await foto(`L3. Notas lançadas de ${de} a ${ate}`);
+  if (!lista.length) lista = await lerGrade();
+  await foto(`L3. Notas lançadas de ${de} a ${ate}` + (numeroNota ? ` (nº ${numeroNota})` : ""), JSON.stringify(lista.slice(0, 20)));
   if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("lancadas").catch(() => {});
- 
-  const lista = await nav.js(`(()=>{const d=DOC('PESQUISAR NOTA FISCAL');if(!d)return null;const out=[];
-    for(const tr of d.querySelectorAll('tr')){const tds=[...tr.children].filter(e=>e.tagName==='TD');if(tds.length<8)continue;
-      const t=tds.map(td=>(td.innerText||'').replace(/\\s+/g,' ').trim());
-      if(!/^\\d+$/.test(t[0]))continue;
-      const dts=t.map((x,k)=>/^\\d{2}\\/\\d{2}\\/\\d{4}/.test(x)?k:-1).filter(k=>k>=0);if(dts.length<2)continue;
-      out.push({numero:t[0],serie:t[1]||'',operacao:t.find(x=>/compra|transfer|devolu|entrada|retorno|bonifica/i.test(x))||'',
-        remetente:t[dts[0]-1]||'',emissao:t[dts[0]].slice(0,10),entrada:t[dts[1]].slice(0,16),valor:t[t.length-1]});}
-    return out;})()`) || [];
   const paginas = await frP.evaluate(() => { const e = document.getElementById("dtgLista_IdPages"); return e ? String(e.value || e.innerText || "") : ""; }).catch(() => "");
   return { de, ate, lista, numeroNota, paginas };
 }
@@ -645,7 +653,7 @@ async function confirmarGravacao(nav, foto, numero) {
   const out = { saiuDaFila: null, naPesquisa: null };
   try { const p = await lerPendentesImportar(nav, foto); out.saiuDaFila = !p.some((x) => x.numero === n); } catch (e) { out.erroFila = String(e.message || e); }
   try { const l = await lerLancadas(nav, foto, n); out.naPesquisa = (l.lista || []).some((x) => String(parseInt(x.numero, 10)) === n); out.linha = (l.lista || []).find((x) => String(parseInt(x.numero, 10)) === n) || null; } catch (e) { out.erroPesquisa = String(e.message || e); }
-  out.gravada = out.naPesquisa === true || (out.naPesquisa === null && out.saiuDaFila === true);
+  out.gravada = out.naPesquisa === true || out.saiuDaFila === true;
   return out;
 }
  
@@ -1045,14 +1053,18 @@ async function main() {
     if (A.erro) L.push("⚠️ " + A.erro);
     if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora: as que chegaram (foto no grupo) já foram lançadas ou ainda não estão no Linx.");
     const av = (x) => { for (const a of x.avisos || []) L.push(`   ℹ️ ${a}`); };
-    for (const x of ok) { L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
+    const avCusto = (x) => { for (const a of x.alertasSalvar || []) if (/custo/i.test(a)) L.push(`   ⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`); };
+    for (const x of ok) { L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); avCusto(x); }
     for (const x of ens) { L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
     for (const x of trav) {
       if (x.etapa === "salvar clicado") { L.push(`⚠️ ${x.fornecedor} nº ${x.nota} – cliquei em Salvar, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas: ${(x.alertasSalvar || []).join(" | ") || "nenhum"}`); continue; }
       L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); av(x);
     }
     for (const x of err) L.push(`❌ ${x.fornecedor} nº ${x.nota} – erro: ${x.erro}`);
-    if (A.esperando.length) { L.push(""); L.push(`⏳ Chegaram mas ainda não aparecem no Linx: ${A.esperando.map((e) => `${e.fornecedor} ${e.numero} (${e.data})`).join(", ")}`); }
+    if (A.esperando.length) {
+      L.push(""); L.push("⏳ Chegaram mas ainda não aparecem no Linx (baixe o XML no Portal com a chave e use Buscar Arquivo):");
+      for (const e of A.esperando) L.push(`   • ${e.fornecedor} ${e.numero} (${e.data})${e.chave ? "\n     chave: " + e.chave : ""}`);
+    }
     if ((A.semFoto || []).length) { L.push(""); L.push(`📄 Estão no Linx para lançar, mas não achei foto de chegada no grupo (não lanço sem foto): ${A.semFoto.map((e) => `nº ${e.numero} (emitida ${e.data})`).join(", ")}`); }
     const texto = L.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, "");
@@ -1067,6 +1079,7 @@ async function main() {
     const linhas = [];
     if (L.erro) linhas.push(`❌ Robô de notas: erro ao lançar a nota ${L.nota}: ${L.erro}`);
     else if (L.gravada) linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
+    if (L.gravada) for (const a of L.alertasSalvar || []) if (/custo/i.test(a)) linhas.push(`⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
     else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
     else {
       linhas.push(`🧪 Nota ${L.nota}: ${L.etapa}.`);
