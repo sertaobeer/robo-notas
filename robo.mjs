@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 16)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 17)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -361,6 +361,23 @@ async function abrirFormularioEntrada(nav, foto, fr) {
   if (!op || !mod) throw new Error("não consegui escolher Operação/Modelo da nota");
 }
  
+// lista "NF-e importar": notas que já estão no Linx e AINDA NÃO foram lançadas (é a fila oficial do próprio Linx)
+async function lerPendentesImportar(nav, foto) {
+  await abrirNotasFiscais(nav, foto);
+  const fr = await frameNF(nav);
+  if (!fr) throw new Error("não achei a tela Notas Fiscais");
+  await abrirFormularioEntrada(nav, foto, fr);
+  let lista = null;
+  for (let i = 0; i < 20 && !lista; i++) {
+    lista = await fr.evaluate(() => { const s = document.getElementById("cmbHiGACod"); return s ? [...s.options].map((o) => o.text.trim()).filter((t) => /^\d+ - /.test(t)) : null; }).catch(() => null);
+    if (!lista) await esperar(500);
+  }
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+  await esperar(1500);
+  await foto("P1. Notas pendentes em 'NF-e importar'", JSON.stringify(lista));
+  return (lista || []).map((t) => { const [numero, serie, data] = t.split(" - "); return { numero: String(parseInt(numero, 10)), serie, data }; });
+}
+ 
 async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada) {
   const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], itens: [] };
   await abrirNotasFiscais(nav, foto);
@@ -582,7 +599,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => passos.push({ nome, info, img: await nav.foto().catch(() => "") });
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -779,6 +796,17 @@ export async function lerManifestacao() {
         auto.erro = "não achei a fila.json";
       }
       const gravar = (env.GRAVAR || "").trim() === "sim";
+      let pend = null;
+      try {
+        pend = await lerPendentesImportar(nav, foto);
+      } catch (e7) {
+        auto.erro = "não consegui ler a lista NF-e importar: " + String(e7 && e7.message ? e7.message : e7);
+      }
+      if (pend) {
+        const nums = new Set(pend.map((p) => p.numero));
+        auto.jaLancadas = fila.filter((x) => !nums.has(String(parseInt(x.numero, 10)))).length;
+        fila = fila.filter((x) => nums.has(String(parseInt(x.numero, 10))));
+      } else fila = [];
       for (const item of fila.slice(0, 8)) {
         let r1;
         try {
@@ -833,6 +861,13 @@ export async function lerManifestacao() {
     }
  
     // 7) (modos status e diagnostico) ler as notas de entrada já lançadas em Operações → Fiscal → Notas Fiscais
+    if ((env.MODO || "").trim() === "status") {
+      try {
+        pendentes = await lerPendentesImportar(nav, foto);
+      } catch (e6) {
+        erroLancadas = "não consegui ler a lista NF-e importar: " + String(e6 && e6.message ? e6.message : e6);
+      }
+    }
     if (["status", "diagnostico"].includes((env.MODO || "").trim())) {
       try {
         lancadas = await lerLancadas(nav, foto);
@@ -852,7 +887,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes };
 }
  
 // ---------- mensagens ----------
@@ -930,7 +965,7 @@ async function main() {
     const trav = A.resultados.filter((x) => !x.erro && !x.gravada && !/ensaio completo/.test(x.etapa || ""));
     const err = A.resultados.filter((x) => x.erro);
     if (A.erro) L.push("⚠️ " + A.erro);
-    if (!A.resultados.length) L.push("Nenhuma nota para lançar agora (todas as que chegaram já foram lançadas ou ainda não estão no Linx).");
+    if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora: as que chegaram (foto no grupo) já foram lançadas ou ainda não estão no Linx.");
     for (const x of ok) L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
     for (const x of ens) L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`);
     for (const x of trav) { L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); if (x.etapa === "salvar clicado") L.push(`   • Salvei, mas não apareceu na lista. Alertas: ${(x.alertasSalvar || []).join(" | ")}`); }
@@ -972,7 +1007,7 @@ async function main() {
       console.error("ERRO:", r.erroLancadas);
       process.exit(1);
     }
-    fs.writeFileSync("linx.json", JSON.stringify({ lidoEm: new Date().toISOString(), manifesto: r.notas, lancadas: r.lancadas }, null, 1));
+    fs.writeFileSync("linx.json", JSON.stringify({ lidoEm: new Date().toISOString(), manifesto: r.notas, lancadas: r.lancadas, pendentes: r.pendentes }, null, 1));
     salvarDiagnostico({ ...r, novas: [], texto: "" });
     console.log(`Manifestação: ${r.notas.length} nota(s) · lançadas no período: ${r.lancadas ? r.lancadas.lista.length : 0}`);
     return;
