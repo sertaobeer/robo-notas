@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 3)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 4)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -254,7 +254,13 @@ def modo_status(so_fila=False):
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
     hoje = datetime.now(FUSO)
  
+    pend = linx.get("pendentes")
+    pend_nums = {str(int(p["numero"])) for p in pend} if pend is not None else None
+ 
     def lancada(info):
+        # fonte principal: está na Manifestação do Linx e NÃO está mais em "NF-e importar" = já foi lançada
+        if pend_nums is not None and info["chave"] in manifesto:
+            return {"entrada": "", "numero": info["numero"]} if str(int(info["chave"][25:34])) not in pend_nums else None
         for l in lanc:
             try:
                 if int(l["numero"]) == int(info["chave"][25:34]) and str(int(l["serie"] or 0)) == info["serie"] and _mesmo_fornecedor(info, l["remetente"]):
@@ -321,7 +327,7 @@ def modo_status(so_fila=False):
     if lancadas_ok:
         L.append(f"✅ *Chegaram e já foram lançadas: {len(lancadas_ok)}*")
         for n, l in sorted(lancadas_ok, key=lambda x: x[0]["dt"]):
-            L.append(f"• {_nome_curto(n['fornecedor'])} nº {n['numero']} – chegou {n['dt']:%d/%m}, entrada no Linx {l['entrada'][:5]}")
+            L.append(f"• {_nome_curto(n['fornecedor'])} nº {n['numero']} – chegou {n['dt']:%d/%m}" + (f", entrada no Linx {l['entrada'][:5]}" if l.get('entrada') else ""))
         L.append("")
     L.append(f"Fotos lidas: {fotos} (últimos {DIAS} dias) · sem código de nota: {sem_codigo}")
     texto = "\n".join(L)
