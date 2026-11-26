@@ -1,10 +1,13 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 1)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 3)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
 #   grupos  -> lista os grupos do WhatsApp da loja (nome + código) e manda a lista para o seu WhatsApp (LEMBRETE_ID)
 #   testar  -> lê as fotos recentes do grupo da equipe (GRUPO_FOTOS_ID), acha a chave da nota pelo código de barras
 #              e manda um resumo SÓ para o seu WhatsApp. Não lança nada, não responde no grupo, não grava nada.
+#   status  -> junta 3 informações de cada nota: chegou (foto no grupo) · aparece no Linx (Manifestação) ·
+#              já foi lançada (Notas Fiscais). Usa o arquivo linx.json gerado antes pelo robo.mjs (MODO=status).
+#              Manda o relatório SÓ para o seu WhatsApp.
 #
 # Segredos usados: API_URL, API_TOKEN, LEMBRETE_ID, GRUPO_FOTOS_ID (este só no modo testar)
  
@@ -23,7 +26,7 @@ BASE = (E.get("API_URL") or "").strip().rstrip("/")
 TOKEN = (E.get("API_TOKEN") or "").strip()
 LEMBRETE = (E.get("LEMBRETE_ID") or "").strip()
 GRUPO = (E.get("GRUPO_FOTOS_ID") or "").strip()
-DIAS = int(E.get("DIAS_FOTOS") or "7")
+DIAS = int(E.get("DIAS_FOTOS") or "15")
 FUSO = timezone(timedelta(hours=-3))
  
 # CNPJ do emitente (dentro da chave) -> nome curto do fornecedor
@@ -147,14 +150,8 @@ def modo_grupos():
         print("Lista enviada para o LEMBRETE_ID.")
  
  
-def modo_testar():
-    if not GRUPO.endswith("@g.us"):
-        raise SystemExit("ERRO: cadastre o segredo GRUPO_FOTOS_ID com o código do grupo (termina em @g.us). Rode antes o modo 'grupos'.")
-    vistas = {}
-    if os.path.exists("vistas.json"):
-        with open("vistas.json", encoding="utf-8") as f:
-            vistas = json.loads(f.read() or "{}")
-    hist = api("getChatHistory", {"chatId": GRUPO, "count": 300}) or []
+def ler_fotos(vistas):
+    hist = api("getChatHistory", {"chatId": GRUPO, "count": 400}) or []
     limite = time.time() - DIAS * 86400
     fotos = sem_codigo = 0
     notas = {}  # chave -> info
@@ -164,7 +161,7 @@ def modo_testar():
         if ts < limite:
             continue
         quem = m.get("senderName") or m.get("senderContactName") or ("loja" if m.get("type") == "outgoing" else "?")
-        quando = datetime.fromtimestamp(ts, FUSO).strftime("%d/%m %H:%M")
+        quando = datetime.fromtimestamp(ts, FUSO)
         tipo = m.get("typeMessage", "")
         chaves = chaves_no_texto(m.get("textMessage") or m.get("caption") or "")
         if tipo in ("imageMessage", "documentMessage"):
@@ -176,7 +173,7 @@ def modo_testar():
                 if url:
                     chaves += ler_codigos(baixar(url))
             except Exception as e:  # imagem que não abre não para o robô
-                erros.append(f"{quando} {quem}: {e}")
+                erros.append(f"{quando:%d/%m %H:%M} {quem}: {e}")
             if not chaves:
                 sem_codigo += 1
         for c in chaves:
@@ -184,10 +181,27 @@ def modo_testar():
                 continue
             info = descrever(c)
             info["valida"] = dv_ok(c) and info["modelo"] == "55"
-            info["quem"], info["quando"] = quem, quando
+            info["quem"], info["dt"], info["quando"] = quem, quando, f"{quando:%d/%m %H:%M}"
             info["no_linx"] = vistas.get(c)
             notas[c] = info
+    return notas, fotos, sem_codigo, erros
  
+ 
+def exigir_grupo():
+    if not GRUPO.endswith("@g.us"):
+        raise SystemExit("ERRO: cadastre o segredo GRUPO_FOTOS_ID com o código do grupo (termina em @g.us). Rode antes o modo 'grupos'.")
+ 
+ 
+def carregar_vistas():
+    if os.path.exists("vistas.json"):
+        with open("vistas.json", encoding="utf-8") as f:
+            return json.loads(f.read() or "{}")
+    return {}
+ 
+ 
+def modo_testar():
+    exigir_grupo()
+    notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
     linhas = [f"🧪 *Teste · leitura das fotos de nota* (últimos {DIAS} dias)", ""]
     if not notas:
         linhas.append("Nenhuma nota encontrada nas fotos do grupo.")
@@ -216,11 +230,117 @@ def modo_testar():
     print("Resumo enviado para o LEMBRETE_ID (só para você).")
  
  
+def _nome_curto(nome):
+    return (nome or "").split("(")[0].strip()
+ 
+ 
+def _mesmo_fornecedor(info, remetente):
+    # confere pela 1ª palavra do nome conhecido (DISFROTA, FORTE, NEVES...); se o fornecedor não for conhecido, aceita
+    if info["cnpj"] not in FORNECEDORES:
+        return True
+    palavra = re.sub(r"[^A-Z]", "", info["fornecedor"].split()[0].upper().replace("Ó", "O"))
+    rem = (remetente or "").upper().replace("Ó", "O")
+    return palavra[:5] in re.sub(r"[^A-Z]", "", rem) or palavra == "CERVEJARIA" and "PETROPOLIS" in rem
+ 
+ 
+def modo_status(so_fila=False):
+    exigir_grupo()
+    if not os.path.exists("linx.json"):
+        raise SystemExit("ERRO: não achei o linx.json (o passo do Linx não rodou)")
+    with open("linx.json", encoding="utf-8") as f:
+        linx = json.load(f)
+    manifesto = {n["chave"]: n for n in (linx.get("manifesto") or [])}
+    lanc = (linx.get("lancadas") or {}).get("lista") or []
+    notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    hoje = datetime.now(FUSO)
+ 
+    def lancada(info):
+        for l in lanc:
+            try:
+                if int(l["numero"]) == int(info["chave"][25:34]) and str(int(l["serie"] or 0)) == info["serie"] and _mesmo_fornecedor(info, l["remetente"]):
+                    return l
+            except ValueError:
+                continue
+        return None
+ 
+    pendentes, lancadas_ok = [], []
+    for n in notas.values():
+        if not n["valida"]:
+            continue
+        l = lancada(n)
+        if l:
+            lancadas_ok.append((n, l))
+        else:
+            pendentes.append(n)
+ 
+    # notas que aparecem no Linx, ainda não lançadas e sem foto de chegada
+    fotografadas = set(notas)
+    sem_foto = []
+    for c, m in manifesto.items():
+        if c in fotografadas:
+            continue
+        info = descrever(c)
+        if lancada(info):
+            continue
+        sem_foto.append((info, m))
+ 
+    if so_fila:
+        # fila para o lançamento automático: chegou (foto) + já está no Linx + ainda não lançada
+        fila = [{"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
+                 "chave": n["chave"], "data": f"{n['dt']:%d/%m/%Y %H:%M}", "quem": n["quem"]}
+                for n in sorted(pendentes, key=lambda x: x["dt"]) if n["chave"] in manifesto]
+        esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}"}
+                     for n in pendentes if n["chave"] not in manifesto]
+        with open("fila.json", "w", encoding="utf-8") as f:
+            json.dump({"fila": fila, "esperando_linx": esperando}, f, ensure_ascii=False, indent=1)
+        print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
+        for x in fila:
+            print("  ", x["fornecedor"], x["numero"], x["data"])
+        return
+    L = [f"📋 *Situação das notas* · {hoje:%d/%m %H:%M}", "_(teste – só para você)_", ""]
+    if pendentes:
+        L.append(f"⚠️ *Chegaram e NÃO foram lançadas: {len(pendentes)}*")
+        for n in sorted(pendentes, key=lambda x: x["dt"]):
+            dias = (hoje.date() - n["dt"].date()).days
+            ha = "hoje" if dias == 0 else ("ontem" if dias == 1 else f"há {dias} dias")
+            L.append(f"• *{_nome_curto(n['fornecedor'])}* nº {n['numero']} – chegou {n['dt']:%d/%m} ({ha})")
+            if n["chave"] in manifesto:
+                L.append("  📄 Já está no Linx: pode lançar")
+            else:
+                L.append("  ⏳ Ainda não aparece no Linx (dá para subir o XML do portal)")
+        L.append("")
+    else:
+        L.append("✅ Todas as notas que chegaram (pelas fotos) já foram lançadas.")
+        L.append("")
+    if sem_foto:
+        L.append(f"📄 *No Linx, sem foto de chegada e não lançadas: {len(sem_foto)}*")
+        for info, m in sorted(sem_foto, key=lambda x: x[1].get("emissao", "")):
+            L.append(f"• {_nome_curto(m.get('fornecedor') or info['fornecedor'])} nº {info['numero']} – emitida {m.get('emissao', '')}")
+        L.append("_(a mercadoria já chegou? se sim, falta a foto no grupo)_")
+        L.append("")
+    if lancadas_ok:
+        L.append(f"✅ *Chegaram e já foram lançadas: {len(lancadas_ok)}*")
+        for n, l in sorted(lancadas_ok, key=lambda x: x[0]["dt"]):
+            L.append(f"• {_nome_curto(n['fornecedor'])} nº {n['numero']} – chegou {n['dt']:%d/%m}, entrada no Linx {l['entrada'][:5]}")
+        L.append("")
+    L.append(f"Fotos lidas: {fotos} (últimos {DIAS} dias) · sem código de nota: {sem_codigo}")
+    texto = "\n".join(L)
+    print(texto)
+    if not LEMBRETE:
+        raise SystemExit("ERRO: falta o segredo LEMBRETE_ID")
+    enviar(texto, LEMBRETE)
+    print("Relatório enviado para o LEMBRETE_ID (só para você).")
+ 
+ 
 if __name__ == "__main__":
     if MODO == "grupos":
         modo_grupos()
     elif MODO == "testar":
         modo_testar()
+    elif MODO == "status":
+        modo_status()
+    elif MODO == "fila":
+        modo_status(so_fila=True)
     else:
         raise SystemExit(f"ERRO: modo desconhecido: {MODO}")
  
