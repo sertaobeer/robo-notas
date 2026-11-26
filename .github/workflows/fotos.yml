@@ -1,36 +1,48 @@
 name: Robô de notas - fotos
  
 on:
+  schedule:
+    # lançamento automático: 10h30, 14h30 e 18h30 de Brasília, de segunda a sábado
+    - cron: "30 13,17,21 * * 1-6"
   workflow_dispatch:
     inputs:
       modo:
-        description: "status = situação de cada nota · testar = só lê as fotos · grupos = lista os grupos · mapear = abre uma nota no Linx até a tela de Ajustes e cancela (não grava)"
+        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · lancar = lança uma nota · status = relatório · testar/grupos/mapear = testes"
         required: true
-        default: status
+        default: auto
         type: choice
-        options: [status, lancar, testar, grupos, mapear]
+        options: [auto, lancar, status, testar, grupos, mapear]
       nota:
-        description: "lancar: número da nota (ex.: 249289)"
+        description: "só para o modo lancar: número da nota (ex.: 249289)"
         required: false
         default: ""
       gravar:
-        description: "lancar: nao = faz tudo e cancela no fim (ensaio) · sim = grava a nota no Linx"
+        description: "lancar/auto: nao = faz tudo e cancela no fim (ensaio) · sim = grava no Linx"
         required: false
         default: nao
         type: choice
         options: [nao, sim]
       data_entrada:
-        description: "lancar: data e hora em que a mercadoria chegou (dd/mm/aaaa hh:mm). Vazio = agora"
+        description: "só para o modo lancar: data e hora em que a mercadoria chegou (dd/mm/aaaa hh:mm). Vazio = agora"
         required: false
         default: ""
  
 permissions:
   contents: read
  
+concurrency:
+  group: robo-notas-fotos
+  cancel-in-progress: false
+ 
+env:
+  MODO_ESCOLHIDO: ${{ github.event.inputs.modo || 'auto' }}
+  # nas rodadas agendadas, só grava se a variável GRAVAR_AUTO do repositório for "sim"
+  GRAVAR_ESCOLHIDO: ${{ github.event.inputs.gravar || vars.GRAVAR_AUTO || 'nao' }}
+ 
 jobs:
   fotos:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
  
@@ -38,22 +50,22 @@ jobs:
         run: pip install --quiet zxing-cpp pillow
  
       - uses: actions/setup-node@v4
-        if: contains(fromJSON('["status","mapear","lancar"]'), github.event.inputs.modo)
+        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
         with:
           node-version: 20
  
       - name: Instalar o navegador
-        if: contains(fromJSON('["status","mapear","lancar"]'), github.event.inputs.modo)
+        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
         run: |
           npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
  
       - name: Ler o Linx (Manifestação e notas lançadas)
-        if: contains(fromJSON('["status","mapear","lancar"]'), github.event.inputs.modo)
+        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
         env:
-          MODO: ${{ github.event.inputs.modo }}
+          MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'status' || env.MODO_ESCOLHIDO }}
           NOTA: ${{ github.event.inputs.nota }}
-          GRAVAR: ${{ github.event.inputs.gravar }}
+          GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
           DATA_ENTRADA: ${{ github.event.inputs.data_entrada }}
           API_URL: ${{ secrets.API_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
@@ -69,18 +81,39 @@ jobs:
           done
           exit 1
  
-      - name: Ler as fotos e montar o relatório
-        if: github.event.inputs.modo != 'mapear' && github.event.inputs.modo != 'lancar'
+      - name: Ler as fotos (relatório ou fila de lançamento)
+        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'lancar'
         env:
-          MODO: ${{ github.event.inputs.modo }}
+          MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'fila' || env.MODO_ESCOLHIDO }}
           API_URL: ${{ secrets.API_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
           GRUPO_FOTOS_ID: ${{ secrets.GRUPO_FOTOS_ID }}
         run: python3 fotos.py
  
+      - name: Lançar as notas da fila
+        if: env.MODO_ESCOLHIDO == 'auto'
+        env:
+          MODO: auto
+          GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
+          AVISAR_GRUPO: ${{ vars.AVISAR_GRUPO || 'nao' }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+          DESTINO_ID: ${{ secrets.DESTINO_ID }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+        run: |
+          for t in 1 2 3; do
+            export TENTATIVA=$t TENTATIVAS=3
+            if node robo.mjs; then exit 0; fi
+            echo "Tentativa $t de 3 falhou."
+            if [ $t -lt 3 ]; then sleep 90; fi
+          done
+          exit 1
+ 
       - name: Guardar os prints do Linx
-        if: always() && contains(fromJSON('["status","mapear","lancar"]'), github.event.inputs.modo)
+        if: always() && contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
         uses: actions/upload-artifact@v4
         with:
           name: diagnostico
