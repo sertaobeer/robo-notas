@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 27)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 28)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -200,8 +200,31 @@ async function esperarTexto(nav, texto, tentativas = 30) {
 // Lê a lista de notas de ENTRADA já lançadas (Operações → Fiscal → Notas Fiscais → lupa "Pesquisar Nota Fiscal").
 // Só pesquisa: não abre, não altera e não grava nenhuma nota.
 // abre o menu ☰ da esquerda; o Linx às vezes demora a responder logo depois do login, então tenta por até ~60 s
+// fecha comunicados/avisos que o Linx abre por cima da tela (ex.: "Comunicado importante" com "Ler mais tarde...").
+// Só clica em botões de adiar/fechar – nunca em "OK"/"Confirmar".
+async function fecharAvisos(nav) {
+  let fechou = 0;
+  for (const f of nav.page.frames()) {
+    const n = await f.evaluate(() => {
+      const vis = (e) => !!e && e.offsetParent !== null && getComputedStyle(e).visibility !== "hidden";
+      let c = 0;
+      for (const b of document.querySelectorAll("button,a,input[type=button],span,div")) {
+        if (!vis(b)) continue;
+        const t = ((b.innerText || b.value || "") + "").trim();
+        if (t.length > 25 || b.children.length > 2) continue;
+        if (/^(Ler mais tarde\.*|Lembrar mais tarde|Agora n[aã]o)$/i.test(t)) { b.click(); c++; }
+      }
+      return c;
+    }).catch(() => 0);
+    fechou += n;
+  }
+  if (fechou) await esperar(1200);
+  return fechou;
+}
+ 
 async function abrirMenu(nav, itemEsperado, forcarClique = false) {
   for (let t = 0; t < 15; t++) {
+    await fecharAvisos(nav);
     if (!(forcarClique && t === 0) && (await nav.js(`!!ACHAR(${JSON.stringify(itemEsperado)},true,'')`).catch(() => false))) return true;
     await nav.page.mouse.click(34, 92).catch(() => {});
     await esperar(1500);
@@ -798,6 +821,7 @@ export async function lerManifestacao() {
     }
     await esperar(4000);
     await foto("3. Depois do login");
+    if (await fecharAvisos(nav)) await foto("3b. Fechei um comunicado do Linx");
  
     // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
     // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
@@ -812,6 +836,7 @@ export async function lerManifestacao() {
       await esperar(900);
       await foto("4b. Menu NF-e aberto");
       // o item do menu é "Manifestação dest. NF-e" (link /nf-e/manifestacao/)
+      await fecharAvisos(nav);
       let abriu = await clicarReal(nav, "Manifestação dest. NF-e", false);
       if (!abriu) {
         for (const fr of nav.page.frames()) {
@@ -832,6 +857,10 @@ export async function lerManifestacao() {
       naTela = await nav.js(`NA_MAN()`).catch(() => false);
     }
     await esperar(2500);
+    if (!naTela && (await fecharAvisos(nav))) {
+      await clicarReal(nav, "Manifestação dest. NF-e", false).catch(() => {});
+      for (let i = 0; i < 60 && !naTela; i++) { await esperar(500); naTela = await nav.js(`NA_MAN()`).catch(() => false); }
+    }
     if (!naTela) throw new Error("cliquei em Manifestação dest. NF-e mas a tela não abriu");
     await foto("5. Tela de Manifestação aberta");
  
