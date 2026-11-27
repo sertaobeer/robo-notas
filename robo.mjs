@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 28)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 29)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -312,6 +312,41 @@ async function comboLinx(fr, idOuPadrao, texto, espera = 30) {
     await esperar(500);
   }
   return null;
+}
+ 
+// MAPEAMENTO (só leitura): guarda as telas usadas para baixar o XML e colocar a nota no Linx sem ninguém.
+// Não manifesta, não baixa, não importa e não grava nada.
+async function mapearXml(nav, foto) {
+  const res = { passos: [] };
+  await abrirNotasFiscais(nav, foto);
+  const fr = await frameNF(nav);
+  if (!fr) throw new Error("não achei a tela Notas Fiscais");
+  await abrirFormularioEntrada(nav, foto, fr);
+  await esperar(2000);
+  // botão laranja "BUSCAR ARQUIVO"
+  const clicou = await fr.evaluate(() => {
+    const b = [...document.querySelectorAll("input,button,a,span,div")].find((e) => /^\s*BUSCAR ARQUIVO\s*$/i.test(e.value || e.innerText || "") && e.offsetParent !== null);
+    if (!b) return false; b.click(); return true;
+  }).catch(() => false);
+  res.clicouBuscar = clicou;
+  await esperar(6000);
+  await foto("X1. Janela Buscar Arquivo NF-e");
+  await nav.salvarPaginas("x1-buscar-arquivo").catch(() => {});
+  // descreve os campos da janela (sem mexer)
+  for (const f of nav.page.frames()) {
+    const d = await f.evaluate(() => {
+      const arq = [...document.querySelectorAll("input[type=file]")].map((e) => ({ id: e.id, name: e.name, accept: e.accept, onchange: (e.getAttribute("onchange") || "").slice(0, 200) }));
+      const grade = [...document.querySelectorAll("table")].filter((t) => /Último Manifesto|Ultimo Manifesto/i.test(t.innerText || "")).map((t) => ({ id: t.id, linhas: t.rows.length, html: t.outerHTML.slice(0, 4000) }));
+      const botoes = [...document.querySelectorAll("input[type=button],button,a")].filter((e) => e.offsetParent !== null).map((e) => ({ id: e.id, txt: (e.value || e.innerText || "").trim().slice(0, 40), onclick: (e.getAttribute("onclick") || "").slice(0, 150) })).filter((b) => b.txt || b.onclick).slice(0, 60);
+      return arq.length || grade.length ? { url: location.href, arq, grade, botoes } : null;
+    }).catch(() => null);
+    if (d) res.passos.push(d);
+  }
+  await foto("X2. Campos da janela Buscar Arquivo", JSON.stringify(res.passos).slice(0, 6000));
+  // sai sem fazer nada
+  await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+  await esperar(1500);
+  return res;
 }
  
 async function mapearLancamento(nav, foto) {
@@ -1012,6 +1047,16 @@ export async function lerManifestacao() {
         await foto("ERRO ao lançar: " + lanc.erro).catch(() => {});
       }
     }
+    if ((env.MODO || "").trim() === "mapear_xml") {
+      await nav.salvarPaginas("manifestacao").catch(() => {});
+      try {
+        mapa = await mapearXml(nav, foto);
+      } catch (e3) {
+        mapa = { erro: String(e3 && e3.message ? e3.message : e3) };
+        await nav.salvarPaginas("mapear-xml-erro").catch(() => {});
+        await foto("ERRO ao mapear XML: " + mapa.erro).catch(() => {});
+      }
+    }
     if ((env.MODO || "").trim() === "mapear") {
       try {
         mapa = await mapearLancamento(nav, foto);
@@ -1173,7 +1218,7 @@ async function main() {
     if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
     return;
   }
-  if (modo === "mapear") {
+  if (modo === "mapear" || modo === "mapear_xml") {
     salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear: " + r.mapa.erro : "");
     console.log("Mapeamento:", JSON.stringify(r.mapa));
     return;
