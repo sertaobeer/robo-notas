@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 31)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 32)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1255,7 +1255,7 @@ function salvarDiagnostico(r, erro) {
 // ===== mensagens do WhatsApp: formato limpo =====
 const num = (x) => parseFloat(String(x || "").replace(/\./g, "").replace(",", ".")) || 0;
 const reais = (x) => "R$ " + (typeof x === "number" ? x : num(x)).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const milhar = (n) => String(parseInt(n, 10) || n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+const milhar = (n) => String(parseInt(String(n).replace(/\D/g, ""), 10) || n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 const curto = (t) => String(t || "").split("(")[0].replace(/\s+(LTDA|EIRELI|S\/A|S\.A\.|ME|EPP)\b.*$/i, "").trim();
 function produtosCustoSubiu(alertas) {
   const nomes = [];
