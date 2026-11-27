@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 25)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 27)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -566,7 +566,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   let fim = "";
   for (let i = 0; i < 180 && !fim; i++) {
     await esperar(500);
-    if (nav.alertas.length > antes && i > 4) { fim = "aviso"; break; }
+    // avisos do Linx (ex.: "variação do custo médio") são confirmados e a espera continua até a gravação terminar
     fim = await fr.evaluate(() => {
       const vis = (e) => !!e && e.offsetParent !== null && getComputedStyle(e).visibility !== "hidden";
       const proc = /Valida[cç][oõ]es Finais|Processando|Aguarde/i.test(document.body.innerText) && [...document.querySelectorAll("div,span")].some((e) => vis(e) && /Valida[cç][oõ]es Finais/i.test(e.innerText || "") && (e.innerText || "").length < 200);
@@ -575,8 +575,32 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     }).catch(() => "");
   }
   res.fimSalvar = fim || "tempo esgotado (90 s)";
-  await esperar(1500);
+  await esperar(4000);
   res.alertasSalvar = nav.alertas.slice(antes);
+  // depois de gravar, o Linx pode abrir uma janela sugerindo atualizar preços de venda (quando o custo subiu).
+  // O robô NÃO altera preços: só lê o que o Linx sugeriu e avisa (quem decide é a Maria).
+  const sug = [];
+  for (const f of nav.page.frames()) {
+    const t = await f.evaluate(() => {
+      const vis = (e) => !!e && e.offsetParent !== null && getComputedStyle(e).visibility !== "hidden";
+      const out = [];
+      for (const e of document.querySelectorAll("div,table,fieldset")) {
+        if (!vis(e)) continue;
+        const tx = (e.innerText || "").trim();
+        if (tx.length < 20 || tx.length > 6000) continue;
+        if (!/sugest|pre[çc]o de venda|reajust|atualizar pre[çc]o|margem/i.test(tx)) continue;
+        out.push(e);
+      }
+      // fica só com os blocos mais internos (evita repetir a página inteira)
+      const inner = out.filter((e) => !out.some((o) => o !== e && e.contains(o)));
+      return inner.map((e) => (e.innerText || "").trim().replace(/\s+\n/g, "\n").slice(0, 1500)).slice(0, 3);
+    }).catch(() => []);
+    for (const x of t) if (!/Detalhamento do Pre[çc]o/.test(x)) sug.push(x);
+  }
+  if (sug.length) {
+    res.sugestaoPreco = sug;
+    await foto("N6. Linx sugeriu atualizar preços (o robô não altera)", sug.join("\n----\n"));
+  }
   await foto("N5. Depois de Salvar", JSON.stringify(res.alertasSalvar));
   await nav.salvarPaginas("n-depois-salvar").catch(() => {});
   res.etapa = "salvar clicado";
@@ -614,7 +638,16 @@ async function lerLancadas(nav, foto, numeroNota = "") {
     if (!frP) await esperar(500);
   }
   if (!frP) throw new Error("não achei os campos de data da janela Pesquisar Nota Fiscal");
-  await frP.evaluate((n) => { const e = document.getElementById("txtNumeroNota"); if (e) e.value = n; }, numeroNota ? String(parseInt(numeroNota, 10)) : "").catch(() => {});
+  {
+    // número da nota: digitado de verdade (o Linx ignora o valor colocado só por código)
+    const num = numeroNota ? String(parseInt(numeroNota, 10)) : "";
+    const campoN = frP.locator("#txtNumeroNota");
+    await campoN.click({ clickCount: 3 }).catch(() => {});
+    await campoN.press("Control+A").catch(() => {});
+    await campoN.press("Backspace").catch(() => {});
+    if (num) await campoN.pressSequentially(num, { delay: 40 }).catch(() => {});
+    await campoN.press("Tab").catch(() => {});
+  }
   for (const [id, valor] of [["txtDataPeriodoIni", de], ["txtDataPeriodoFim", ate]]) {
     const campo = frP.locator("#" + id);
     await campo.fill(valor).catch(() => {});
@@ -652,6 +685,11 @@ async function lerLancadas(nav, foto, numeroNota = "") {
   }
   await esperar(800);
   if (!lista.length) lista = await lerGrade();
+  if (numeroNota) {
+    const alvo = String(parseInt(numeroNota, 10));
+    const so = lista.filter((x) => String(parseInt(x.numero, 10)) === alvo);
+    if (so.length || lista.length < 15) lista = so;
+  }
   await foto(`L3. Notas lançadas de ${de} a ${ate}` + (numeroNota ? ` (nº ${numeroNota})` : ""), JSON.stringify(lista.slice(0, 20)));
   if ((env.MODO || "").trim() === "diagnostico") await nav.salvarPaginas("lancadas").catch(() => {});
   const paginas = await frP.evaluate(() => { const e = document.getElementById("dtgLista_IdPages"); return e ? String(e.value || e.innerText || "") : ""; }).catch(() => "");
@@ -1062,7 +1100,10 @@ async function main() {
     if (A.erro) L.push("⚠️ " + A.erro);
     if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora: as que chegaram (foto no grupo) já foram lançadas ou ainda não estão no Linx.");
     const av = (x) => { for (const a of x.avisos || []) L.push(`   ℹ️ ${a}`); };
-    const avCusto = (x) => { for (const a of x.alertasSalvar || []) if (/custo/i.test(a)) L.push(`   ⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`); };
+    const avCusto = (x) => {
+      for (const a of x.alertasSalvar || []) if (/custo/i.test(a)) L.push(`   ⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
+      if ((x.sugestaoPreco || []).length) L.push(`   💲 O Linx sugeriu atualizar preço de venda (o robô NÃO alterou; veja o diagnóstico): ${x.sugestaoPreco[0].replace(/\n+/g, " | ").slice(0, 600)}`);
+    };
     for (const x of ok) { L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); avCusto(x); }
     for (const x of ens) { L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
     for (const x of trav) {
@@ -1087,9 +1128,11 @@ async function main() {
     const L = r.lanc || {};
     const linhas = [];
     if (L.erro) linhas.push(`❌ Robô de notas: erro ao lançar a nota ${L.nota}: ${L.erro}`);
-    else if (L.gravada) linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
-    if (L.gravada) for (const a of L.alertasSalvar || []) if (/custo/i.test(a)) linhas.push(`⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
-    else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
+    else if (L.gravada) {
+      linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
+      for (const a of L.alertasSalvar || []) if (/custo/i.test(a)) linhas.push(`⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
+      if ((L.sugestaoPreco || []).length) linhas.push(`💲 O Linx sugeriu atualizar preço de venda (o robô NÃO alterou; veja o diagnóstico): ${L.sugestaoPreco[0].replace(/\n+/g, " | ").slice(0, 600)}`);
+    } else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
     else {
       linhas.push(`🧪 Nota ${L.nota}: ${L.etapa}.`);
       for (const t of L.travas || []) linhas.push(`• ${t}`);
