@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 30)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 31)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -742,9 +742,26 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     }).catch(() => []);
     for (const x of t) if (!/Detalhamento do Pre[çc]o/.test(x)) sug.push(x);
   }
-  if (sug.length) {
+  for (const f of nav.page.frames()) {
+    const linhas = await f.evaluate(() => {
+      const t = document.getElementById("dtgModificaDadosPrecoVenda");
+      if (!t || t.offsetParent === null) return null;
+      const v = (id) => { const e = document.getElementById(id); return e ? String(e.value || e.innerText || "").trim() : ""; };
+      const out = [];
+      for (let k = 1; k < 200; k++) {
+        const nome = document.getElementById("spnProdDsc_" + k);
+        if (!nome) break;
+        const tds = nome.closest("tr") ? [...nome.closest("tr").children] : [];
+        out.push({ produto: nome.getAttribute("title") || nome.innerText.trim(), atual: tds[1] ? tds[1].innerText.trim() : "", mkAtual: v("spnPrEsMarBruMark_" + k),
+          custo: v("txtPrEsCustoMed_" + k) || v("txtPrEsCustoIcm_" + k), sugerido: v("txtAtualizarPVPreco_" + k), mkSugerido: v("txtAtualizarMBruMark_" + k) });
+      }
+      return out;
+    }).catch(() => null);
+    if (linhas && linhas.length) { res.precos = linhas; break; }
+  }
+  if (sug.length || (res.precos || []).length) {
     res.sugestaoPreco = sug;
-    await foto("N6. Linx sugeriu atualizar preços (o robô não altera)", sug.join("\n----\n"));
+    await foto("N6. Linx sugeriu atualizar preços (o robô não altera)", JSON.stringify(res.precos || sug));
   }
   await foto("N5. Depois de Salvar", JSON.stringify(res.alertasSalvar));
   await nav.salvarPaginas("n-depois-salvar").catch(() => {});
@@ -1235,6 +1252,61 @@ function salvarDiagnostico(r, erro) {
   fs.writeFileSync(`${PASTA}/diagnostico.html`, paginaDiagnostico(r, erro));
 }
  
+// ===== mensagens do WhatsApp: formato limpo =====
+const num = (x) => parseFloat(String(x || "").replace(/\./g, "").replace(",", ".")) || 0;
+const reais = (x) => "R$ " + (typeof x === "number" ? x : num(x)).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const milhar = (n) => String(parseInt(n, 10) || n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+const curto = (t) => String(t || "").split("(")[0].replace(/\s+(LTDA|EIRELI|S\/A|S\.A\.|ME|EPP)\b.*$/i, "").trim();
+function produtosCustoSubiu(alertas) {
+  const nomes = [];
+  for (const a of alertas || []) {
+    if (!/custo/i.test(a)) continue;
+    for (const m of String(a).matchAll(/([^\n:]+?)\s*\((\d{6,14})\)/g)) nomes.push(m[1].trim());
+  }
+  return [...new Set(nomes)];
+}
+function blocoPrecos(x) {
+  const P = x.precos || [];
+  const L = [];
+  if (P.length) {
+    L.push("", "💲 *Sugestão de preço do Linx* (nada foi alterado – quem decide é a Maria)");
+    for (const p of P) {
+      const atual = num(p.atual), sug = num(p.sugerido), custo = num(p.custo);
+      let seta = sug > atual + 0.004 ? "⬆️" : sug < atual - 0.004 ? "⬇️" : "=";
+      L.push(`• ${p.produto}`);
+      L.push(`   custo ${reais(custo)} · hoje ${reais(atual)} → sugerido ${reais(sug)} ${seta}` + (custo && atual < custo ? "  ⚠️ *vendendo abaixo do custo*" : ""));
+    }
+  } else if ((x.sugestaoPreco || []).length) {
+    L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
+  }
+  const subiu = produtosCustoSubiu(x.alertasSalvar);
+  if (subiu.length && !P.length) L.push("", `📈 Custo variou mais de 10%: ${subiu.join(", ")}`);
+  return L;
+}
+function blocoNota(x, tipo) {
+  const forn = curto(x.fornecedor || x.identificacao?.fornecedor || "");
+  const cab = `${forn ? forn + " · " : ""}nota ${milhar(x.nota)}`;
+  const L = [];
+  const f = x.formulario || {};
+  if (tipo === "ok") {
+    L.push(`✅ *${cab} lançada*`);
+    L.push(`📅 Entrada ${f.entrada || ""} ${f.hora || ""} · 💰 ${reais(f.total)} · 📦 ${(x.itens || []).length} produtos`);
+    L.push(...blocoPrecos(x));
+  } else if (tipo === "ensaio") {
+    L.push(`🧪 *${cab} pronta para lançar* (ensaio, nada gravado)`);
+    L.push(`💰 ${reais(f.total)} · 📦 ${(x.itens || []).length} produtos`);
+  } else if (tipo === "duvida") {
+    L.push(`⚠️ *${cab}*: cliquei em Salvar, mas não consegui confirmar. Confira no Linx antes de lançar de novo.`);
+  } else if (tipo === "trava") {
+    L.push(`⛔ *${cab} não lançada*`);
+    for (const t of x.travas || []) L.push(`• ${t}`);
+  } else if (tipo === "erro") {
+    L.push(`❌ *${cab}*: erro – ${x.erro}`);
+  }
+  for (const a of x.avisos || []) L.push(`ℹ️ ${a}`);
+  return L;
+}
+ 
 async function main() {
   const modo = (env.MODO || "valer").trim();
   let r;
@@ -1253,30 +1325,27 @@ async function main() {
   if (modo === "auto") {
     const A = r.auto || { resultados: [], esperando: [] };
     const gravar = (env.GRAVAR || "").trim() === "sim";
-    const L = [gravar ? "🤖 *Lançamento automático de notas*" : "🧪 *Lançamento automático (ensaio – nada gravado)*", ""];
+    const L = [gravar ? "🤖 *Robô de notas*" : "🧪 *Robô de notas – ensaio (nada gravado)*", ""];
     const ok = A.resultados.filter((x) => x.gravada);
     const ens = A.resultados.filter((x) => !x.erro && !x.gravada && /ensaio completo/.test(x.etapa || ""));
     const trav = A.resultados.filter((x) => !x.erro && !x.gravada && !/ensaio completo/.test(x.etapa || ""));
     const err = A.resultados.filter((x) => x.erro);
     if (A.erro) L.push("⚠️ " + A.erro);
-    if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora: as que chegaram (foto no grupo) já foram lançadas ou ainda não estão no Linx.");
-    const av = (x) => { for (const a of x.avisos || []) L.push(`   ℹ️ ${a}`); };
-    const avCusto = (x) => {
-      for (const a of x.alertasSalvar || []) if (/custo/i.test(a)) L.push(`   ⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
-      if ((x.sugestaoPreco || []).length) L.push(`   💲 O Linx sugeriu atualizar preço de venda (o robô NÃO alterou; veja o diagnóstico): ${x.sugestaoPreco[0].replace(/\n+/g, " | ").slice(0, 600)}`);
-    };
-    for (const x of ok) { L.push(`✅ ${x.fornecedor} nº ${x.nota} – lançada (chegou ${x.chegou}, R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); avCusto(x); }
-    for (const x of ens) { L.push(`🧪 ${x.fornecedor} nº ${x.nota} – pronta para lançar (R$ ${x.formulario?.total}, ${x.itens?.length} produtos)`); av(x); }
-    for (const x of trav) {
-      if (x.etapa === "salvar clicado") { L.push(`⚠️ ${x.fornecedor} nº ${x.nota} – cliquei em Salvar, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas: ${(x.alertasSalvar || []).join(" | ") || "nenhum"}`); continue; }
-      L.push(`⛔ ${x.fornecedor} nº ${x.nota} – não lancei:`); for (const t of x.travas || []) L.push(`   • ${t}`); av(x);
-    }
-    for (const x of err) L.push(`❌ ${x.fornecedor} nº ${x.nota} – erro: ${x.erro}`);
+    if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora.");
+    const blocos = [];
+    for (const x of ok) blocos.push(blocoNota(x, "ok"));
+    for (const x of ens) blocos.push(blocoNota(x, "ensaio"));
+    for (const x of trav) blocos.push(blocoNota(x, x.etapa === "salvar clicado" ? "duvida" : "trava"));
+    for (const x of err) blocos.push(blocoNota(x, "erro"));
+    blocos.forEach((b, k) => { if (k) L.push("", "———"); L.push(...b); });
     if (A.esperando.length) {
-      L.push(""); L.push("⏳ Chegaram mas ainda não aparecem no Linx (baixe o XML no Portal com a chave e use Buscar Arquivo):");
-      for (const e of A.esperando) L.push(`   • ${e.fornecedor} ${e.numero} (${e.data})${e.chave ? "\n     chave: " + e.chave : ""}`);
+      L.push("", "⏳ *Chegaram, mas o Linx ainda não tem a nota*");
+      for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
     }
-    if ((A.semFoto || []).length) { L.push(""); L.push(`📄 Estão no Linx para lançar, mas não achei foto de chegada no grupo (não lanço sem foto): ${A.semFoto.map((e) => `nº ${e.numero} (emitida ${e.data})`).join(", ")}`); }
+    if ((A.semFoto || []).length) {
+      L.push("", "📄 *No Linx, mas sem foto de chegada no grupo* (não lanço sem foto)");
+      for (const e of A.semFoto) L.push(`• nota ${milhar(e.numero)} (emitida ${e.data})`);
+    }
     const texto = L.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, "");
     console.log(texto);
@@ -1288,17 +1357,10 @@ async function main() {
   if (modo === "lancar") {
     const L = r.lanc || {};
     const linhas = [];
-    if (L.erro) linhas.push(`❌ Robô de notas: erro ao lançar a nota ${L.nota}: ${L.erro}`);
-    else if (L.gravada) {
-      linhas.push(`✅ *Nota ${L.nota} lançada no Linx* (entrada ${L.formulario?.entrada} ${L.formulario?.hora}, total R$ ${L.formulario?.total}, ${L.itens.length} produtos).`);
-      for (const a of L.alertasSalvar || []) if (/custo/i.test(a)) linhas.push(`⚠️ Aviso do Linx ao salvar: ${a.replace(/\s*\[no passo:.*$/, "").replace(/\n/g, " ")}`);
-      if ((L.sugestaoPreco || []).length) linhas.push(`💲 O Linx sugeriu atualizar preço de venda (o robô NÃO alterou; veja o diagnóstico): ${L.sugestaoPreco[0].replace(/\n+/g, " | ").slice(0, 600)}`);
-    } else if (L.etapa === "salvar clicado") linhas.push(`⚠️ Cliquei em Salvar na nota ${L.nota}, mas não consegui confirmar a gravação. Confira no Linx antes de lançar de novo. Alertas do Linx: ${(L.alertasSalvar || []).join(" | ") || "nenhum"}`);
-    else {
-      linhas.push(`🧪 Nota ${L.nota}: ${L.etapa}.`);
-      for (const t of L.travas || []) linhas.push(`• ${t}`);
-    }
-    for (const a of L.avisos || []) linhas.push(`ℹ️ ${a}`);
+    const tipo = L.erro ? "erro" : L.gravada ? "ok" : L.etapa === "salvar clicado" ? "duvida" : /ensaio completo/.test(L.etapa || "") ? "ensaio" : "trava";
+    linhas.push("🤖 *Robô de notas*", "");
+    linhas.push(...blocoNota(L, tipo));
+    if (tipo === "trava" && !(L.travas || []).length) linhas.push(`• ${L.etapa}`);
     const texto = linhas.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, L.erro ? "lançar: " + L.erro : "");
     console.log(texto);
