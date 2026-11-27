@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 29)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 30)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -443,10 +443,63 @@ async function lerPendentesImportar(nav, foto) {
     lista = await fr.evaluate(() => { const s = document.getElementById("cmbHiGACod"); return s ? [...s.options].map((o) => o.text.trim()).filter((t) => /^\d+ - /.test(t)) : null; }).catch(() => null);
     if (!lista) await esperar(500);
   }
+  const out = (lista || []).map((t) => { const [numero, serie, data] = t.split(" - "); return { numero: String(parseInt(numero, 10)), serie, data }; });
+  // notas que o Linx já baixou da SEFAZ mas ainda não estão na lista (janela "BUSCAR ARQUIVO")
+  try {
+    const frB = await abrirBuscarArquivo(nav, fr);
+    if (frB) {
+      const grade = await lerGradeBuscar(frB);
+      for (const g of grade) if (!out.some((o) => o.numero === g.numero && String(parseInt(o.serie, 10)) === String(parseInt(g.serie, 10)))) out.push({ numero: g.numero, serie: g.serie.trim(), data: g.data, origem: "buscar", manifesto: g.ultimoManifesto });
+      await fecharBuscarArquivo(nav);
+    }
+  } catch (eB) { /* a lista principal já serve */ }
   await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
   await esperar(1500);
-  await foto("P1. Notas pendentes em 'NF-e importar'", JSON.stringify(lista));
-  return (lista || []).map((t) => { const [numero, serie, data] = t.split(" - "); return { numero: String(parseInt(numero, 10)), serie, data }; });
+  await foto("P1. Notas pendentes em 'NF-e importar' + 'Buscar Arquivo'", JSON.stringify(out));
+  return out;
+}
+ 
+// ===== Janela "BUSCAR ARQUIVO" (ImpXMLNFe.aspx): lista as NF-e que o Linx já baixou da SEFAZ e ainda não foram importadas.
+// Clicar numa linha (ClicaLinha) carrega a nota direto na tela de Ajustes – sem precisar baixar XML no Portal.
+async function abrirBuscarArquivo(nav, fr) {
+  const clicou = await fr.evaluate(() => {
+    const b = [...document.querySelectorAll("input,button,a,span,div")].find((e) => /^\s*BUSCAR ARQUIVO\s*$/i.test(e.value || e.innerText || "") && e.offsetParent !== null);
+    if (!b) return false; b.click(); return true;
+  }).catch(() => false);
+  if (!clicou) return null;
+  for (let i = 0; i < 60; i++) {
+    await esperar(500);
+    for (const f of nav.page.frames()) {
+      if (!/ImpXMLNFe\.aspx/i.test(f.url())) continue;
+      const pronto = await f.evaluate(() => !!document.getElementById("divNFePendente") || !!document.getElementById("dtgNFePendente")).catch(() => false);
+      if (pronto) { await esperar(1500); return f; }
+    }
+  }
+  return null;
+}
+async function lerGradeBuscar(frB) {
+  return frB.evaluate(() => {
+    const out = [];
+    for (const tr of document.querySelectorAll("#dtgNFePendente tbody tr")) {
+      const chk = tr.querySelector("input[id^='chk_']");
+      const td = [...tr.querySelectorAll("td")].map((t) => (t.innerText || "").trim());
+      if (!chk || td.length < 6 || !/^\d+$/.test(td[1])) continue;
+      out.push({ numero: String(parseInt(td[1], 10)), serie: td[2], data: td[3], ultimoManifesto: td[5],
+        higa: chk.getAttribute("higacod"), esta: chk.getAttribute("estacod"), empr: chk.getAttribute("emprcod"), ultevento: chk.getAttribute("ultevento") || "" });
+    }
+    return out;
+  }).catch(() => []);
+}
+async function fecharBuscarArquivo(nav) {
+  for (const f of nav.page.frames()) {
+    await f.evaluate(() => {
+      for (const img of document.querySelectorAll("img#close_control, img[id='close_control']")) {
+        let p = img; for (let i = 0; i < 6 && p; i++) p = p.parentElement;
+        if (p && /BUSCA ARQUIVO/i.test(p.innerText || "") && img.offsetParent !== null) img.click();
+      }
+    }).catch(() => {});
+  }
+  await esperar(800);
 }
  
 async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = "") {
@@ -477,22 +530,56 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   }
   if (candidatas.length > 1) res.avisos.push(`Há ${candidatas.length} notas nº ${numeroAlvo} em "NF-e importar"; conferi pela chave.`);
   const alvo = candidatas[0];
-  if (!alvo) {
-    res.etapa = "nota não está em NF-e importar";
-    res.travas.push(`A nota ${numeroAlvo} não aparece em "NF-e importar" (ainda não chegou no Linx ou já foi lançada).`);
-    await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
-    return res;
-  }
-  await comboLinx(fr, "#cmbHiGACod", alvo);
-  await esperar(1500);
+  if (alvo) {
+    await comboLinx(fr, "#cmbHiGACod", alvo);
+    await esperar(1500);
     // botão "Importar Arquivo Selecionado" da NF-e (id btnImportarNFe) – existe outro igual para CT-e, por isso pelo id
     await fr.evaluate(() => document.getElementById("btnImportarNFe").click());
+  } else {
+    // não está na lista: procura na janela "BUSCAR ARQUIVO" (notas que o Linx já baixou da SEFAZ)
+    const frB = await abrirBuscarArquivo(nav, fr);
+    const grade = frB ? await lerGradeBuscar(frB) : [];
+    res.gradeBuscar = grade;
+    let linha = grade.filter((g) => g.numero === String(parseInt(numeroAlvo, 10)));
+    if (chave && linha.length) linha = linha.filter((g) => String(parseInt(g.serie, 10)) === String(parseInt(chave.slice(22, 25), 10)));
+    linha = linha[0];
+    await foto("N0. Janela Buscar Arquivo (notas baixadas pelo Linx)", JSON.stringify(grade));
+    if (!linha) {
+      await fecharBuscarArquivo(nav);
+      res.etapa = "nota não está no Linx";
+      res.travas.push(`A nota ${numeroAlvo} não aparece no Linx (nem em "NF-e importar", nem no "Buscar Arquivo"): o Linx ainda não baixou o XML dela ou ela já foi lançada.`);
+      await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+      return res;
+    }
+    if (linha.ultevento === "210240" || linha.ultevento === "210220") {
+      await fecharBuscarArquivo(nav);
+      res.etapa = "manifesto impede";
+      res.travas.push(`A nota ${numeroAlvo} tem manifesto "${linha.ultimoManifesto}" no Linx – precisa de Confirmação da Operação antes de importar (faça à mão).`);
+      await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+      return res;
+    }
+    if (!linha.ultevento && (env.CIENCIA_AUTO || "").trim() === "sim") {
+      // Ciência da Operação + download do XML (autorizado pela variável CIENCIA_AUTO=sim)
+      await frB.evaluate((h) => { jQ("input[id^='chk_']").prop("checked", false); const c = document.getElementById("chk_" + h); if (c) c.checked = true; EnviaManifesto("210210", ""); }, linha.higa).catch(() => {});
+      res.avisos.push(`Fiz a Ciência da Operação da nota ${numeroAlvo} para liberar o XML.`);
+      for (let i = 0; i < 60; i++) {
+        await esperar(1000);
+        const g2 = await lerGradeBuscar(frB);
+        const l2 = g2.find((g) => g.higa === linha.higa);
+        if (l2 && l2.ultevento) { linha = l2; break; }
+      }
+    }
+    res.importadoPor = "Buscar Arquivo";
+    await frB.evaluate((l) => ClicaLinha(Number(l.esta), Number(l.empr), Number(l.higa)), linha);
+    await esperar(2000);
+    await fecharBuscarArquivo(nav);
+  }
   let abriu = false;
   for (let i = 0; i < 180 && !abriu; i++) {
     await esperar(500);
     abriu = await fr.evaluate(() => { const d = document.getElementById("divDadosImportar"); const b = document.getElementById("btn_FinalizarImportacao"); return !!d && d.innerText.trim().length > 50 && !!b && !b.disabled; }).catch(() => false);
   }
-  if (!abriu) throw new Error("a tela de Ajustes não carregou em 90 s");
+  if (!abriu) throw new Error("a tela de Ajustes não carregou em 90 s" + (res.importadoPor ? " (pelo Buscar Arquivo: talvez o Linx ainda não tenha o XML completo – precisa de Ciência da Operação)" : ""));
   await esperar(1500);
   res.etapa = "ajustes";
  
