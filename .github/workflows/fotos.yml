@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · lancar = lança uma nota · status = relatório · testar/grupos/mapear = testes"
+        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · lancar = lança uma nota · status = relatório · testar/grupos/mapear/mapear_xml = testes (só leitura)"
         required: true
         default: auto
         type: choice
-        options: [auto, lancar, status, testar, grupos, mapear]
+        options: [auto, lancar, status, testar, grupos, mapear, mapear_xml]
       nota:
         description: "só para o modo lancar: número da nota (ex.: 249289)"
         required: false
@@ -50,18 +50,18 @@ jobs:
         run: pip install --quiet zxing-cpp pillow
  
       - uses: actions/setup-node@v4
-        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
         with:
           node-version: 20
  
       - name: Instalar o navegador
-        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
         run: |
           npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
  
       - name: Ler o Linx (Manifestação e notas lançadas)
-        if: contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
         env:
           MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'status' || env.MODO_ESCOLHIDO }}
           NOTA: ${{ github.event.inputs.nota }}
@@ -82,7 +82,7 @@ jobs:
           exit 1
  
       - name: Ler as fotos (relatório ou fila de lançamento)
-        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'lancar'
+        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'mapear_xml' && env.MODO_ESCOLHIDO != 'lancar'
         env:
           MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'fila' || env.MODO_ESCOLHIDO }}
           API_URL: ${{ secrets.API_URL }}
@@ -113,7 +113,7 @@ jobs:
           exit 1
  
       - name: Guardar os prints do Linx
-        if: always() && contains(fromJSON('["status","mapear","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: always() && contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
         uses: actions/upload-artifact@v4
         with:
           name: diagnostico
