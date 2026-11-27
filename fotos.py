@@ -259,8 +259,11 @@ def modo_status(so_fila=False):
  
     def lancada(info):
         # fonte principal: está na Manifestação do Linx e NÃO está mais em "NF-e importar" = já foi lançada
+        num = str(int(info["chave"][25:34]))
+        if pend_nums is not None and num in pend_nums:
+            return None  # está na fila "NF-e importar": ainda não foi lançada
         if pend_nums is not None and info["chave"] in manifesto:
-            return {"entrada": "", "numero": info["numero"]} if str(int(info["chave"][25:34])) not in pend_nums else None
+            return {"entrada": "", "numero": info["numero"]}
         for l in lanc:
             try:
                 if int(l["numero"]) == int(info["chave"][25:34]) and str(int(l["serie"] or 0)) == info["serie"] and _mesmo_fornecedor(info, l["remetente"]):
@@ -294,9 +297,10 @@ def modo_status(so_fila=False):
         # fila para o lançamento automático: chegou (foto) + já está no Linx + ainda não lançada
         fila = [{"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
                  "chave": n["chave"], "data": f"{n['dt']:%d/%m/%Y %H:%M}", "quem": n["quem"]}
-                for n in sorted(pendentes, key=lambda x: x["dt"]) if n["chave"] in manifesto]
+                for n in sorted(pendentes, key=lambda x: x["dt"])
+                if n["chave"] in manifesto or (pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums)]
         esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}", "chave": n["chave"]}
-                     for n in pendentes if n["chave"] not in manifesto]
+                     for n in pendentes if n["chave"] not in manifesto and not (pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums)]
         with open("fila.json", "w", encoding="utf-8") as f:
             json.dump({"fila": fila, "esperando_linx": esperando}, f, ensure_ascii=False, indent=1)
         print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
