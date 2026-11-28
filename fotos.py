@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 5)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 6)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -164,6 +164,79 @@ def chaves_no_texto(texto):
     t = re.sub(r"[\s.\-]", "", texto or "")
     return re.findall(r"(?<!\d)\d{44}(?!\d)", t)
  
+PALAVRAS_NOTA = ("DANFE", "NF-E", "NFE", "NOTA FISCAL", "CHAVE DE ACESSO", "DOCUMENTO AUXILIAR", "PROTOCOLO DE AUTORIZ",
+                 "DESTINATARIO", "DESTINATÁRIO", "EMITENTE", "DADOS DOS PRODUTOS", "CALCULO DO IMPOSTO", "CÁLCULO DO IMPOSTO",
+                 "TRANSPORTADOR", "NATUREZA DA OPERA", "INSCRIÇÃO ESTADUAL", "INSCRICAO ESTADUAL", "VALOR TOTAL DA NOTA")
+ 
+ 
+def chaves_por_ocr(texto):
+    # a chave vem impressa embaixo do código de barras (ex.: 2325 1100 1556 ...): junta os dígitos de cada linha
+    achados = []
+    linhas = [re.sub(r"\D", "", l) for l in (texto or "").splitlines()]
+    blocos = linhas + [a + b for a, b in zip(linhas, linhas[1:])]
+    for d in blocos:
+        for i in range(0, max(0, len(d) - 43)):
+            c = d[i:i + 44]
+            if c[20:22] == "55" and dv_ok(c):
+                achados.append(c)
+    return list(dict.fromkeys(achados))
+ 
+ 
+def numeros_por_ocr(texto):
+    # números soltos de 4 a 9 dígitos (ex.: "Nº 410116", "000.410.116"): servem para achar a nota na lista do Linx
+    nums = set()
+    for m in re.finditer(r"(?<![\d./-])(\d{1,3}(?:\.\d{3}){1,2}|\d{4,9})(?![\d/-]|\.\d)", texto or ""):
+        n = int(m.group(1).replace(".", ""))
+        if 1000 <= n <= 999999999:
+            nums.add(str(n))
+    return nums
+ 
+ 
+def ler_ocr(imagem_bytes):
+    """Lê o texto da foto. Devolve (chaves, parece_nota, números). Sem tesseract: ([], None, set())."""
+    import shutil
+    import subprocess
+    import tempfile
+    from PIL import Image, ImageOps
+    if not shutil.which("tesseract"):
+        return [], None, set()
+    im = ImageOps.exif_transpose(Image.open(io.BytesIO(imagem_bytes))).convert("L")
+    if max(im.size) > 2000:
+        f = 2000 / max(im.size)
+        im = im.resize((int(im.width * f), int(im.height * f)))
+ 
+    def ocr(img, psm):
+        with tempfile.TemporaryDirectory() as tmp:
+            arq = os.path.join(tmp, "o.png")
+            img.save(arq)
+            try:
+                return subprocess.run(["tesseract", arq, "stdout", "--psm", str(psm)], capture_output=True, text=True, timeout=40).stdout
+            except Exception:
+                return ""
+ 
+    pontos = lambda t: sum(1 for w in PALAVRAS_NOTA if w in (t or "").upper())
+    melhor, melhor_ang, chaves = "", 0, []
+    for ang in (0, 90, 270, 180):
+        t = ocr(im.rotate(ang, expand=True) if ang else im, 3)
+        if pontos(t) > pontos(melhor):
+            melhor, melhor_ang = t, ang
+        chaves = chaves_por_ocr(t)
+        if chaves or pontos(t) >= 3:
+            break
+    parece = pontos(melhor) >= 2
+    textos = melhor
+    if parece and not chaves:
+        # parece nota: lê de novo, ampliada e com mais contraste, para pegar a chave/número impressos
+        g = ImageOps.autocontrast(im.rotate(melhor_ang, expand=True) if melhor_ang else im, cutoff=2)
+        g = g.resize((g.width * 2, g.height * 2))
+        for psm in (6, 11):
+            t = ocr(g, psm)
+            textos += "\n" + t
+            chaves = chaves_por_ocr(t)
+            if chaves:
+                break
+    return chaves, parece, (numeros_por_ocr(textos) if parece else set())
+ 
  
 # ---------- modos ----------
 def modo_grupos():
@@ -197,8 +270,9 @@ def ler_fotos(vistas):
             break
     print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
     os.makedirs("xml_grupo", exist_ok=True)
-    ilegiveis = []
-    fotos = sem_codigo = 0
+    candidatas = []  # (timestamp, texto) das fotos de nota sem chave legível
+    lidas_ts = []    # horários das fotos em que a chave foi lida
+    fotos = outras = 0
     notas = {}  # chave -> info
     erros = []
     for m in sorted(hist, key=lambda x: x.get("timestamp", 0)):
@@ -214,6 +288,7 @@ def ler_fotos(vistas):
         for t in textos:
             chaves += chaves_no_texto(t or "")
         nome_arq = (m.get("fileName") or "").lower()
+        nums_ocr = set()
         if tipo in ("imageMessage", "documentMessage", "stickerMessage") or nome_arq.endswith((".pdf", ".xml", ".jpg", ".jpeg", ".png")):
             fotos += 1
             url = m.get("downloadUrl")
@@ -234,11 +309,19 @@ def ler_fotos(vistas):
                         chaves += ler_pdf(conteudo)
                     else:
                         chaves += ler_codigos(conteudo)
+                        if not chaves:
+                            # sem código de barras: lê o texto da foto (chave impressa + se é mesmo uma nota)
+                            ch_ocr, parece, nums_ocr = ler_ocr(conteudo)
+                            chaves += ch_ocr
+                            if not chaves and parece is False:
+                                outras += 1  # foto de outra coisa (produto, conversa, comprovante...) – ignora
+                                continue
             except Exception as e:  # imagem que não abre não para o robô
                 erros.append(f"{quando:%d/%m %H:%M} {quem}: {e}")
             if not chaves:
-                sem_codigo += 1
-                ilegiveis.append(f"{quando:%d/%m %H:%M} ({quem})")
+                candidatas.append((ts, f"{quando:%d/%m %H:%M} ({quem})", sorted(nums_ocr), quando, quem))
+        if chaves:
+            lidas_ts.append(ts)
         for c in chaves:
             if c in notas:
                 continue
@@ -247,7 +330,16 @@ def ler_fotos(vistas):
             info["quem"], info["dt"], info["quando"] = quem, quando, f"{quando:%d/%m %H:%M}"
             info["no_linx"] = vistas.get(c)
             notas[c] = info
+    # foto sem chave tirada perto (até 2 h) de outra em que a chave foi lida = outra página/parte da mesma nota: não avisa
+    sobram = [c for c in candidatas if not any(abs(c[0] - u) <= 7200 for u in lidas_ts)]
+    ilegiveis = [c[1] for c in sobram]
+    sem_codigo = len(ilegiveis)
+    # para o modo fila: números lidos no texto dessas fotos (o robô procura na lista do Linx)
+    ler_fotos.sem_chave = [{"quando": c[1], "numeros": c[2], "dt": c[3], "quem": c[4]} for c in sobram]
+    print(f"Fotos/arquivos: {fotos} · com chave: {len(lidas_ts)} · outras fotos (não são nota): {outras} · "
+          f"nota sem chave perto de outra lida: {len(candidatas) - len(ilegiveis)} · nota ilegível: {sem_codigo}")
     ler_fotos.ilegiveis = ilegiveis
+    ler_fotos.outras = outras
     return notas, fotos, sem_codigo, erros
  
  
@@ -321,6 +413,47 @@ def modo_status(so_fila=False):
     pend = linx.get("pendentes")
     pend_nums = {str(int(p["numero"])) for p in pend} if pend is not None else None
  
+    # fotos de nota SEM código legível: procura o número lido no texto da foto nas notas do Linx
+    extra_fila, ainda_ilegiveis, resgatadas = [], [], 0
+    lanc_nums = set()
+    for l in lanc:
+        try:
+            lanc_nums.add(str(int(l["numero"])))
+        except (ValueError, KeyError, TypeError):
+            pass
+    for sc in getattr(ler_fotos, "sem_chave", []):
+        nums = set(sc["numeros"])
+        if nums & {str(int(n["chave"][25:34])) for n in notas.values()}:
+            resgatadas += 1  # outra foto da mesma nota já foi lida pelo código
+            continue
+        cands = [c for c in manifesto if str(int(c[25:34])) in nums and c[20:22] == "55"]
+        if len(cands) == 1:
+            c = cands[0]
+            if c not in notas:
+                info = descrever(c)
+                info.update(valida=True, quem=sc["quem"], dt=sc["dt"], quando=f"{sc['dt']:%d/%m %H:%M}",
+                            no_linx=None, por_ocr=True)
+                notas[c] = info
+            resgatadas += 1
+            continue
+        pn = [p for p in (pend or []) if str(int(p["numero"])) in nums]
+        if len(pn) == 1:
+            p = pn[0]
+            if not any(x["numero"] == str(int(p["numero"])) for x in extra_fila):
+                extra_fila.append({"numero": str(int(p["numero"])), "serie": str(p.get("serie") or "").strip(),
+                                   "fornecedor": "(foto sem código)", "chave": "", "data": f"{sc['dt']:%d/%m/%Y %H:%M}",
+                                   "quem": sc["quem"], "xml": False, "por_ocr": True})
+            resgatadas += 1
+            continue
+        if nums & lanc_nums:
+            resgatadas += 1  # nota já lançada: não precisa avisar
+            continue
+        ainda_ilegiveis.append(sc["quando"])
+    if hasattr(ler_fotos, "sem_chave"):
+        ler_fotos.ilegiveis = ainda_ilegiveis
+        sem_codigo = len(ainda_ilegiveis)
+    print(f"Fotos sem código resolvidas pelo número no texto: {resgatadas} · continuam ilegíveis: {sem_codigo}")
+ 
     def lancada(info):
         # fonte principal: está na Manifestação do Linx e NÃO está mais em "NF-e importar" = já foi lançada
         num = str(int(info["chave"][25:34]))
@@ -363,7 +496,8 @@ def modo_status(so_fila=False):
                     "xml": os.path.exists(os.path.join("xml_grupo", n["chave"] + ".xml"))}
         na_fila_linx = lambda n: pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums
         ordem = sorted(pendentes, key=lambda x: x["dt"])
-        fila = [item(n) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
+        fila = [item(n) | ({"por_ocr": True} if n.get("por_ocr") else {}) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
+        fila += [x for x in extra_fila if not any(f["numero"] == x["numero"] for f in fila)]
         # está na Manifestação mas não na fila do Linx: ou já foi lançada, ou o Linx só tem o resumo (falta Ciência/XML)
         verificar = [item(n) for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] in manifesto]
         esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}", "chave": n["chave"]}
