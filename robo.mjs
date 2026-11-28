@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 32)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 33)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -10,6 +10,7 @@
  
 import { chromium } from "playwright";
 import fs from "node:fs";
+import path from "node:path";
  
 const env = process.env;
 // O Linx só aceita ser aberto pela página de entrada (index.htm). Abrir direto o Default.aspx manda para index_erro.htm.
@@ -459,6 +460,39 @@ async function lerPendentesImportar(nav, foto) {
   return out;
 }
  
+// Ciência da Operação + pedido do XML à SEFAZ, pela tela de Manifestação (só com CIENCIA_AUTO=sim)
+async function cienciaPelaManifestacao(nav, foto, chave) {
+  if (!(await abrirMenu(nav, "NF-e"))) throw new Error("menu não abriu");
+  await clicarTexto(nav, "NF-e");
+  await esperar(900);
+  await fecharAvisos(nav);
+  if (!(await clicarReal(nav, "Manifestação dest. NF-e", false))) await nav.js(`CLICAR(ACHAR('Manifestação dest',false,''))`).catch(() => {});
+  let frM = null;
+  for (let i = 0; i < 60 && !frM; i++) {
+    await esperar(500);
+    for (const f of nav.page.frames()) if (await f.evaluate(() => !!document.getElementById("txtHiGaChvAce")).catch(() => false)) { frM = f; break; }
+  }
+  if (!frM) throw new Error("a tela de Manifestação não abriu");
+  await frM.evaluate((c) => { const e = document.getElementById("txtHiGaChvAce"); e.value = c; document.getElementById("btnPesquisar").click(); }, chave);
+  let ok = false;
+  for (let i = 0; i < 40 && !ok; i++) {
+    await esperar(500);
+    ok = await frM.evaluate((c) => {
+      const tr = [...document.querySelectorAll("tr")].find((t) => (t.innerText || "").includes(c));
+      const chk = tr && tr.querySelector("input[id^='chkNFe_']");
+      if (!chk) return false;
+      document.querySelectorAll("input[id^='chkNFe_']").forEach((x) => { x.checked = false; });
+      chk.checked = true;
+      return true;
+    }, chave).catch(() => false);
+  }
+  if (!ok) throw new Error("não achei a nota na Manifestação");
+  await foto("M1. Manifestação: nota marcada para Ciência da Operação");
+  await frM.evaluate(() => EnviaManifesto("210210", ""));   // as 2 perguntas (manifestar / pedir XML) são confirmadas automaticamente
+  await esperar(15000);
+  await foto("M2. Depois da Ciência da Operação");
+}
+ 
 // ===== Janela "BUSCAR ARQUIVO" (ImpXMLNFe.aspx): lista as NF-e que o Linx já baixou da SEFAZ e ainda não foram importadas.
 // Clicar numa linha (ClicaLinha) carrega a nota direto na tela de Ajustes – sem precisar baixar XML no Portal.
 async function abrirBuscarArquivo(nav, fr) {
@@ -502,8 +536,8 @@ async function fecharBuscarArquivo(nav) {
   await esperar(800);
 }
  
-async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = "") {
-  const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], avisos: [], itens: [] };
+async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = "", jaTentouCiencia = false) {
+  const res = { nota: numeroAlvo, etapa: "inicio", gravada: false, travas: [], avisos: [], itens: [], tentouCiencia: jaTentouCiencia };
   chave = String(chave || "").replace(/\D/g, "");
   if (chave.length !== 44) chave = "";
   await abrirNotasFiscais(nav, foto);
@@ -544,10 +578,31 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     if (chave && linha.length) linha = linha.filter((g) => String(parseInt(g.serie, 10)) === String(parseInt(chave.slice(22, 25), 10)));
     linha = linha[0];
     await foto("N0. Janela Buscar Arquivo (notas baixadas pelo Linx)", JSON.stringify(grade));
+    if (!linha && frB && chave && fs.existsSync(path.join("xml_grupo", chave + ".xml"))) {
+      // o XML foi mandado no grupo: sobe pelo "Buscar Arquivo"
+      await frB.locator("#edtArquivo").setInputFiles(path.join("xml_grupo", chave + ".xml")).catch(() => {});
+      res.importadoPor = "XML do grupo";
+      res.avisos.push("Usei o XML que foi mandado no grupo.");
+      await esperar(2500);
+      await fecharBuscarArquivo(nav);
+      linha = { veioDoXml: true };
+    }
+    if (!linha && chave && (env.CIENCIA_AUTO || "").trim() === "sim" && !res.tentouCiencia) {
+      // o Linx só tem o resumo da nota: faz a Ciência da Operação, pede o XML e procura de novo
+      await fecharBuscarArquivo(nav);
+      await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
+      await cienciaPelaManifestacao(nav, foto, chave);
+      res.avisos.push(`Fiz a Ciência da Operação da nota ${numeroAlvo} para o Linx baixar o XML.`);
+      const r2 = await lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave, true);
+      r2.avisos = [...res.avisos, ...(r2.avisos || [])];
+      return r2;
+    }
     if (!linha) {
       await fecharBuscarArquivo(nav);
       res.etapa = "nota não está no Linx";
-      res.travas.push(`A nota ${numeroAlvo} não aparece no Linx (nem em "NF-e importar", nem no "Buscar Arquivo"): o Linx ainda não baixou o XML dela ou ela já foi lançada.`);
+      res.travas.push((env.CIENCIA_AUTO || "").trim() === "sim"
+        ? `O Linx ainda não tem o XML da nota ${numeroAlvo} (fiz a Ciência da Operação; a SEFAZ pode levar algumas horas para liberar). Tento de novo na próxima rodada.`
+        : `O Linx só tem o resumo da nota ${numeroAlvo}: falta a Ciência da Operação para baixar o XML. Crie a variável CIENCIA_AUTO = sim para o robô fazer sozinho.`);
       await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
       return res;
     }
@@ -569,10 +624,12 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
         if (l2 && l2.ultevento) { linha = l2; break; }
       }
     }
-    res.importadoPor = "Buscar Arquivo";
-    await frB.evaluate((l) => ClicaLinha(Number(l.esta), Number(l.empr), Number(l.higa)), linha);
-    await esperar(2000);
-    await fecharBuscarArquivo(nav);
+    if (!linha.veioDoXml) {
+      res.importadoPor = "Buscar Arquivo";
+      await frB.evaluate((l) => ClicaLinha(Number(l.esta), Number(l.empr), Number(l.higa)), linha);
+      await esperar(2000);
+      await fecharBuscarArquivo(nav);
+    }
   }
   let abriu = false;
   for (let i = 0; i < 180 && !abriu; i++) {
@@ -1076,12 +1133,15 @@ export async function lerManifestacao() {
       // lançamento automático das notas da fila.json (chegaram pela foto do grupo, estão no Linx e não foram lançadas)
       auto = { resultados: [], esperando: [] };
       let fila = [];
+      let verificar = [];
       try {
         const f = JSON.parse(fs.readFileSync("fila.json", "utf8"));
         fila = f.fila || [];
+        verificar = f.verificar || [];
         auto.esperando = f.esperando_linx || [];
+        auto.fotos = f.fotos || null;
       } catch (e) {
-        auto.erro = "não achei a fila.json";
+        auto.erro = "não achei a fila.json (a leitura das fotos do grupo falhou)";
       }
       const gravar = (env.GRAVAR || "").trim() === "sim";
       let pend = null;
@@ -1094,10 +1154,20 @@ export async function lerManifestacao() {
         const naFoto = new Set([...fila, ...(auto.esperando || [])].map((x) => String(parseInt(x.numero, 10))));
         auto.semFoto = pend.filter((p) => !naFoto.has(p.numero));
         const nums = new Set(pend.map((p) => p.numero));
-        auto.jaLancadas = fila.filter((x) => !nums.has(String(parseInt(x.numero, 10)))).length;
-        fila = fila.filter((x) => nums.has(String(parseInt(x.numero, 10))));
+        auto.jaLancadas = fila.filter((x) => !nums.has(String(parseInt(x.numero, 10))) && !x.xml).length;
+        fila = fila.filter((x) => nums.has(String(parseInt(x.numero, 10))) || x.xml);
       } else fila = [];
-      for (const item of fila.slice(0, 8)) {
+      // notas com foto que estão na Manifestação, mas fora da fila do Linx: já lançadas, ou o Linx só tem o resumo
+      auto.conferidas = 0;
+      for (const v of verificar.slice(0, 15)) {
+        const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
+        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)));
+        if (achou) { auto.conferidas++; continue; }
+        if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
+      }
+      let lancadasAgora = 0;
+      for (const item of fila) {
+        if (lancadasAgora >= 8) break;
         let r1;
         try {
           // proteção contra lançar duas vezes: se já existe nota lançada com esse número, não lança
@@ -1122,6 +1192,7 @@ export async function lerManifestacao() {
         r1.fornecedor = item.fornecedor;
         r1.chegou = item.data;
         auto.resultados.push(r1);
+        if (r1.etapa === "salvar clicado" || /ensaio/.test(r1.etapa || "")) lancadasAgora++;
       }
       // conferência das gravadas: uma leitura da fila "NF-e importar" para todas; quem não saiu da fila é procurado pelo número
       const salvas = auto.resultados.filter((x) => x.etapa === "salvar clicado");
@@ -1341,6 +1412,10 @@ async function main() {
     if (A.esperando.length) {
       L.push("", "⏳ *Chegaram, mas o Linx ainda não tem a nota*");
       for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
+    }
+    if (A.fotos && (A.fotos.ilegiveis || []).length) {
+      L.push("", `📷 *Fotos sem código de barras legível: ${A.fotos.sem_codigo}* (mande de novo, mais nítida e com o código inteiro)`);
+      for (const q of A.fotos.ilegiveis.slice(-5)) L.push(`• ${q}`);
     }
     if ((A.semFoto || []).length) {
       L.push("", "📄 *No Linx, mas sem foto de chegada no grupo* (não lanço sem foto)");
