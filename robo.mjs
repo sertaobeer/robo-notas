@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 33)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 34)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1162,7 +1162,7 @@ export async function lerManifestacao() {
       for (const v of verificar.slice(0, 15)) {
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
         const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)));
-        if (achou) { auto.conferidas++; continue; }
+        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
         if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
       }
       let lancadasAgora = 0;
@@ -1191,6 +1191,7 @@ export async function lerManifestacao() {
         }
         r1.fornecedor = item.fornecedor;
         r1.chegou = item.data;
+        if (item.por_ocr) (r1.avisos = r1.avisos || []).push("Achei esta nota por uma foto sem código de barras legível (li o número da nota no texto da foto) – confira se é a nota certa.");
         auto.resultados.push(r1);
         if (r1.etapa === "salvar clicado" || /ensaio/.test(r1.etapa || "")) lancadasAgora++;
       }
@@ -1402,7 +1403,9 @@ async function main() {
     const trav = A.resultados.filter((x) => !x.erro && !x.gravada && !/ensaio completo/.test(x.etapa || ""));
     const err = A.resultados.filter((x) => x.erro);
     if (A.erro) L.push("⚠️ " + A.erro);
-    if (!A.resultados.length && !A.erro) L.push("Nenhuma nota para lançar agora.");
+    const qConf = A.conferidas === 1 ? "A nota que chegou pelo grupo já está lançada" : `As ${A.conferidas} notas que chegaram pelo grupo já estão lançadas`;
+    if (!A.resultados.length && !A.erro) L.push(A.conferidas ? `Nenhuma nota nova para lançar.\n✅ ${qConf} no Linx.` : "Nenhuma nota para lançar agora.");
+    else if (A.conferidas) L.push(`✅ Além destas: ${qConf.charAt(0).toLowerCase() + qConf.slice(1)} no Linx.`);
     const blocos = [];
     for (const x of ok) blocos.push(blocoNota(x, "ok"));
     for (const x of ens) blocos.push(blocoNota(x, "ensaio"));
@@ -1414,7 +1417,7 @@ async function main() {
       for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
     }
     if (A.fotos && (A.fotos.ilegiveis || []).length) {
-      L.push("", `📷 *Fotos sem código de barras legível: ${A.fotos.sem_codigo}* (mande de novo, mais nítida e com o código inteiro)`);
+      L.push("", `📷 *Fotos de nota que não consegui ler: ${A.fotos.sem_codigo}* (mande de novo, com o código de barras inteiro e nítido)`);
       for (const q of A.fotos.ilegiveis.slice(-5)) L.push(`• ${q}`);
     }
     if ((A.semFoto || []).length) {
