@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@v4
  
       - name: Instalar o leitor de código de barras
-        run: pip install --quiet zxing-cpp pillow
+        run: pip install --quiet zxing-cpp pillow pymupdf
  
       - uses: actions/setup-node@v4
         if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
