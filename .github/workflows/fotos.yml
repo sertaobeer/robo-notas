@@ -47,7 +47,10 @@ jobs:
       - uses: actions/checkout@v4
  
       - name: Instalar o leitor de código de barras
-        run: pip install --quiet zxing-cpp pillow pymupdf
+        run: |
+          pip install --quiet zxing-cpp pillow pymupdf
+          # leitor de texto (OCR): separa foto de nota de outras fotos e lê o número/chave quando o código de barras falha
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr > /dev/null || echo "tesseract não instalou – sigo sem OCR"
  
       - uses: actions/setup-node@v4
         if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
