@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 4)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 5)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -113,15 +113,51 @@ def ler_codigos(imagem_bytes):
         tentativas.append(im.resize((w // 2, h // 2)))
     if max(w, h) < 1200:
         tentativas.append(im.resize((w * 2, h * 2)))
-    tentativas.append(ImageOps.grayscale(im))
+    cinza = ImageOps.grayscale(im)
+    tentativas.append(cinza)
+    tentativas.append(ImageOps.autocontrast(cinza, cutoff=2))
+    # foto torta/de lado: gira
+    for ang in (90, 180, 270):
+        tentativas.append(cinza.rotate(ang, expand=True))
+    # código pequeno na foto: recorta faixas e amplia
+    for (a, b) in ((0, 0.5), (0.25, 0.75), (0.5, 1.0)):
+        faixa = cinza.crop((0, int(h * a), w, int(h * b)))
+        tentativas.append(faixa.resize((faixa.width * 2, faixa.height * 2)))
+        faixa = cinza.crop((int(w * a), 0, int(w * b), h))
+        tentativas.append(faixa.resize((faixa.width * 2, faixa.height * 2)).rotate(90, expand=True))
     for img in tentativas:
-        for r in zxingcpp.read_barcodes(img):
+        try:
+            lidos = zxingcpp.read_barcodes(img)
+        except Exception:
+            continue
+        for r in lidos:
             t = re.sub(r"\D", "", r.text or "")
-            if len(t) == 44:
+            if len(t) == 44 and dv_ok(t):
                 achados.append(t)
         if achados:
             break
-    return achados
+    return list(dict.fromkeys(achados))
+ 
+ 
+def ler_pdf(pdf_bytes):
+    # DANFE em PDF: procura a chave no texto e, se não tiver, lê o código de barras da 1ª página
+    try:
+        import pymupdf as fitz  # PyMuPDF
+    except Exception:
+        try:
+            import fitz
+        except Exception:
+            return []
+    achados = []
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    for pg in list(doc)[:2]:
+        achados += [c for c in chaves_no_texto(pg.get_text()) if dv_ok(c)]
+        if not achados:
+            pix = pg.get_pixmap(dpi=200)
+            achados += ler_codigos(pix.tobytes("png"))
+        if achados:
+            break
+    return list(dict.fromkeys(achados))
  
  
 def chaves_no_texto(texto):
@@ -151,8 +187,17 @@ def modo_grupos():
  
  
 def ler_fotos(vistas):
-    hist = api("getChatHistory", {"chatId": GRUPO, "count": 400}) or []
     limite = time.time() - DIAS * 86400
+    # o grupo recebe muitas outras mensagens: busca cada vez mais histórico até cobrir os DIAS pedidos
+    hist = []
+    for qtd in (500, 1500, 4000, 10000):
+        hist = api("getChatHistory", {"chatId": GRUPO, "count": qtd}) or []
+        mais_velha = min((m.get("timestamp", 0) for m in hist), default=0)
+        if len(hist) < qtd or mais_velha <= limite:
+            break
+    print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
+    os.makedirs("xml_grupo", exist_ok=True)
+    ilegiveis = []
     fotos = sem_codigo = 0
     notas = {}  # chave -> info
     erros = []
@@ -163,19 +208,37 @@ def ler_fotos(vistas):
         quem = m.get("senderName") or m.get("senderContactName") or ("loja" if m.get("type") == "outgoing" else "?")
         quando = datetime.fromtimestamp(ts, FUSO)
         tipo = m.get("typeMessage", "")
-        chaves = chaves_no_texto(m.get("textMessage") or m.get("caption") or "")
-        if tipo in ("imageMessage", "documentMessage"):
+        textos = [m.get("textMessage"), m.get("caption"), (m.get("extendedTextMessage") or {}).get("text"),
+                  (m.get("quotedMessage") or {}).get("textMessage"), (m.get("quotedMessage") or {}).get("caption")]
+        chaves = []
+        for t in textos:
+            chaves += chaves_no_texto(t or "")
+        nome_arq = (m.get("fileName") or "").lower()
+        if tipo in ("imageMessage", "documentMessage", "stickerMessage") or nome_arq.endswith((".pdf", ".xml", ".jpg", ".jpeg", ".png")):
             fotos += 1
             url = m.get("downloadUrl")
             try:
                 if not url:
                     url = (api("downloadFile", {"chatId": GRUPO, "idMessage": m.get("idMessage")}) or {}).get("downloadUrl")
                 if url:
-                    chaves += ler_codigos(baixar(url))
+                    conteudo = baixar(url)
+                    if nome_arq.endswith(".xml") or conteudo[:200].lstrip().startswith(b"<"):
+                        # XML da nota mandado no grupo: pega a chave e guarda o arquivo para o robô usar no "Buscar Arquivo"
+                        ch = re.findall(rb"<chNFe>(\d{44})</chNFe>", conteudo) or re.findall(rb'Id="NFe(\d{44})"', conteudo)
+                        for c in ch:
+                            c = c.decode()
+                            chaves.append(c)
+                            with open(os.path.join("xml_grupo", c + ".xml"), "wb") as fx:
+                                fx.write(conteudo)
+                    elif nome_arq.endswith(".pdf") or conteudo[:4] == b"%PDF":
+                        chaves += ler_pdf(conteudo)
+                    else:
+                        chaves += ler_codigos(conteudo)
             except Exception as e:  # imagem que não abre não para o robô
                 erros.append(f"{quando:%d/%m %H:%M} {quem}: {e}")
             if not chaves:
                 sem_codigo += 1
+                ilegiveis.append(f"{quando:%d/%m %H:%M} ({quem})")
         for c in chaves:
             if c in notas:
                 continue
@@ -184,6 +247,7 @@ def ler_fotos(vistas):
             info["quem"], info["dt"], info["quando"] = quem, quando, f"{quando:%d/%m %H:%M}"
             info["no_linx"] = vistas.get(c)
             notas[c] = info
+    ler_fotos.ilegiveis = ilegiveis
     return notas, fotos, sem_codigo, erros
  
  
@@ -262,8 +326,6 @@ def modo_status(so_fila=False):
         num = str(int(info["chave"][25:34]))
         if pend_nums is not None and num in pend_nums:
             return None  # está na fila "NF-e importar": ainda não foi lançada
-        if pend_nums is not None and info["chave"] in manifesto:
-            return {"entrada": "", "numero": info["numero"]}
         for l in lanc:
             try:
                 if int(l["numero"]) == int(info["chave"][25:34]) and str(int(l["serie"] or 0)) == info["serie"] and _mesmo_fornecedor(info, l["remetente"]):
@@ -295,14 +357,22 @@ def modo_status(so_fila=False):
  
     if so_fila:
         # fila para o lançamento automático: chegou (foto) + já está no Linx + ainda não lançada
-        fila = [{"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
-                 "chave": n["chave"], "data": f"{n['dt']:%d/%m/%Y %H:%M}", "quem": n["quem"]}
-                for n in sorted(pendentes, key=lambda x: x["dt"])
-                if n["chave"] in manifesto or (pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums)]
+        def item(n):
+            return {"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
+                    "chave": n["chave"], "data": f"{n['dt']:%d/%m/%Y %H:%M}", "quem": n["quem"],
+                    "xml": os.path.exists(os.path.join("xml_grupo", n["chave"] + ".xml"))}
+        na_fila_linx = lambda n: pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums
+        ordem = sorted(pendentes, key=lambda x: x["dt"])
+        fila = [item(n) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
+        # está na Manifestação mas não na fila do Linx: ou já foi lançada, ou o Linx só tem o resumo (falta Ciência/XML)
+        verificar = [item(n) for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] in manifesto]
         esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}", "chave": n["chave"]}
-                     for n in pendentes if n["chave"] not in manifesto and not (pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums)]
+                     for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] not in manifesto]
         with open("fila.json", "w", encoding="utf-8") as f:
-            json.dump({"fila": fila, "esperando_linx": esperando}, f, ensure_ascii=False, indent=1)
+            json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando,
+                       "fotos": {"lidas": fotos, "sem_codigo": sem_codigo, "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
+                      f, ensure_ascii=False, indent=1)
+        print(f"A verificar (na Manifestação, fora da fila do Linx): {len(verificar)}")
         print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
         for x in fila:
             print("  ", x["fornecedor"], x["numero"], x["data"])
