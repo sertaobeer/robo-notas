@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 34)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 35)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1415,6 +1415,9 @@ async function main() {
     if (A.esperando.length) {
       L.push("", "⏳ *Chegaram, mas o Linx ainda não tem a nota*");
       for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
+    }
+    if (A.fotos && A.fotos.recebidas === 0) {
+      L.push("", "⚠️ *O robô não está recebendo as fotos que a equipe manda no grupo* (só as enviadas pelo número conectado). Confira na Green API a opção de receber mensagens recebidas (incoming).");
     }
     if (A.fotos && (A.fotos.ilegiveis || []).length) {
       L.push("", `📷 *Fotos de nota que não consegui ler: ${A.fotos.sem_codigo}* (mande de novo, com o código de barras inteiro e nítido)`);
