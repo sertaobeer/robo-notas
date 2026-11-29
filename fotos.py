@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 6)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 7)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -43,10 +43,10 @@ FORNECEDORES = {
 CNPJ_LOJA_RAIZ = "37464507"
  
  
-def api(metodo, corpo=None, tentativas=3):
+def api(metodo, corpo=None, tentativas=3, query=""):
     if not BASE or not TOKEN:
         raise SystemExit("ERRO: faltam os segredos API_URL e/ou API_TOKEN")
-    url = f"{BASE}/{metodo}/{TOKEN}"
+    url = f"{BASE}/{metodo}/{TOKEN}" + (f"?{query}" if query else "")
     dados = json.dumps(corpo).encode() if corpo is not None else None
     for i in range(tentativas):
         try:
@@ -268,6 +268,29 @@ def ler_fotos(vistas):
         mais_velha = min((m.get("timestamp", 0) for m in hist), default=0)
         if len(hist) < qtd or mais_velha <= limite:
             break
+    # a Green API às vezes não grava no histórico as fotos que OUTRAS pessoas mandam no grupo:
+    # junta também os diários de mensagens recebidas e enviadas, filtrando só o grupo
+    ids = {m.get("idMessage") for m in hist}
+    for metodo in ("lastIncomingMessages", "lastOutgoingMessages"):
+        try:
+            extra = api(f"{metodo}", None, tentativas=2, query=f"minutes={DIAS * 1440}") or []
+        except BaseException as e:  # o diário é complemento: se falhar, segue só com o histórico
+            print(f"Aviso: não consegui ler {metodo}: {e}")
+            continue
+        novos = [m for m in extra if m.get("chatId") == GRUPO and m.get("idMessage") not in ids]
+        for m in novos:
+            m.setdefault("type", "incoming" if metodo == "lastIncomingMessages" else "outgoing")
+            ids.add(m.get("idMessage"))
+        hist += novos
+        print(f"{metodo}: {len(extra)} mensagens no diário, {len(novos)} do grupo que não estavam no histórico")
+    tipos = {}
+    for m in hist:
+        if m.get("timestamp", 0) >= limite:
+            k = (m.get("type", "?"), m.get("typeMessage", "?"))
+            tipos[k] = tipos.get(k, 0) + 1
+    print("Tipos de mensagem no período:", tipos)
+    ler_fotos.recebidas_img = sum(v for (t, tm), v in tipos.items() if t == "incoming" and tm in ("imageMessage", "documentMessage"))
+    ler_fotos.enviadas_img = sum(v for (t, tm), v in tipos.items() if t == "outgoing" and tm in ("imageMessage", "documentMessage"))
     print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
     os.makedirs("xml_grupo", exist_ok=True)
     candidatas = []  # (timestamp, texto) das fotos de nota sem chave legível
@@ -504,7 +527,8 @@ def modo_status(so_fila=False):
                      for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] not in manifesto]
         with open("fila.json", "w", encoding="utf-8") as f:
             json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando,
-                       "fotos": {"lidas": fotos, "sem_codigo": sem_codigo, "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
+                       "fotos": {"lidas": fotos, "sem_codigo": sem_codigo,
+                                 "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None), "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
                       f, ensure_ascii=False, indent=1)
         print(f"A verificar (na Manifestação, fora da fila do Linx): {len(verificar)}")
         print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
