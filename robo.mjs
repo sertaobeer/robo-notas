@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 35)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 36)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -487,10 +487,27 @@ async function cienciaPelaManifestacao(nav, foto, chave) {
     }, chave).catch(() => false);
   }
   if (!ok) throw new Error("não achei a nota na Manifestação");
-  await foto("M1. Manifestação: nota marcada para Ciência da Operação");
-  await frM.evaluate(() => EnviaManifesto("210210", ""));   // as 2 perguntas (manifestar / pedir XML) são confirmadas automaticamente
-  await esperar(15000);
-  await foto("M2. Depois da Ciência da Operação");
+  const jaTemCiencia = await frM.evaluate((c) => {
+    const tr = [...document.querySelectorAll("tr")].find((t) => (t.innerText || "").includes(c));
+    const chk = tr && tr.querySelector("input[id^='chkNFe_']");
+    try { if (chk && typeof CheckOnClick === "function") CheckOnClick(chk); } catch (e) {}
+    return /Ci[êe]ncia da Opera/i.test(tr ? tr.innerText : "");
+  }, chave).catch(() => false);
+  if (!jaTemCiencia) {
+    await foto("M1. Manifestação: nota marcada para Ciência da Operação");
+    await frM.evaluate(() => EnviaManifesto("210210", ""));   // as 2 perguntas (manifestar / pedir XML) são confirmadas automaticamente
+    await esperar(15000);
+    await foto("M2. Depois da Ciência da Operação");
+  } else {
+    // a Ciência já foi feita antes e o XML não chegou: pede de novo o XML à SEFAZ e ressincroniza só esta nota
+    await foto("M1. Manifestação: Ciência já feita – pedindo o XML de novo (Download XML + Resync)");
+    await frM.evaluate(() => EnviaManifesto("999999", "")).catch(() => {});
+    await esperar(12000);
+    await frM.evaluate(() => { try { Ressincronizar(); } catch (e) {} }).catch(() => {});
+    await esperar(12000);
+    await foto("M2. Depois do pedido de XML");
+  }
+  return jaTemCiencia ? "download" : "ciencia";
 }
  
 // ===== Janela "BUSCAR ARQUIVO" (ImpXMLNFe.aspx): lista as NF-e que o Linx já baixou da SEFAZ e ainda não foram importadas.
@@ -582,7 +599,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       // o XML foi mandado no grupo: sobe pelo "Buscar Arquivo"
       await frB.locator("#edtArquivo").setInputFiles(path.join("xml_grupo", chave + ".xml")).catch(() => {});
       res.importadoPor = "XML do grupo";
-      res.avisos.push("Usei o XML que foi mandado no grupo.");
+      res.avisos.push("Usei o XML da nota guardado pelo robô (mandado no grupo ou recebido por e-mail).");
       // depois de escolher o arquivo, é preciso clicar em "Importar" (barra da janela Buscar Arquivo)
       await frB.evaluate(() => { try { jQ("#edtArquivo").trigger("focus"); } catch (e) {} try { Importar(); } catch (e) {} }).catch(() => {});
       await foto("N0x. XML do grupo enviado pelo 'Importar' do Buscar Arquivo");
@@ -605,8 +622,8 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       // o Linx só tem o resumo da nota: faz a Ciência da Operação, pede o XML e procura de novo
       await fecharBuscarArquivo(nav);
       await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
-      await cienciaPelaManifestacao(nav, foto, chave);
-      res.avisos.push(`Fiz a Ciência da Operação da nota ${numeroAlvo} para o Linx baixar o XML.`);
+      const feito = await cienciaPelaManifestacao(nav, foto, chave);
+      res.avisos.push(feito === "download" ? `A Ciência da nota ${numeroAlvo} já estava feita: pedi de novo o XML à SEFAZ pelo Linx (Download XML + Resync).` : `Fiz a Ciência da Operação da nota ${numeroAlvo} para o Linx baixar o XML.`);
       const r2 = await lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave, true);
       r2.avisos = [...res.avisos, ...(r2.avisos || [])];
       return r2;
@@ -667,12 +684,15 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
         unidNome: (() => { const e = document.getElementById("cmbImpNFeUnidCodCompra_" + k); return e && e.selectedIndex >= 0 ? e.options[e.selectedIndex].text.trim() : ""; })(),
         vlrUnit: v("hidImpNFeVlrUnit_" + k),
         cst: v("hidImpNFeImpoCod_" + k), cfop: v("cmbImpNFeCfopCod_" + k), qtd: v("hidImpNFeQtdEncom_" + k), total: v("hidImpNFeVlrTotal_" + k),
+        desconto: v("hidImpNFeVlrDesc_" + k), st: v("hidImpNFeValorICMSSubs_" + k), fcpst: v("hidImpNFeVlrFCPST_" + k), ipi: v("hidImpNFeVlrIPI_" + k),
+        frete: v("hidImpNFeVeItValFrtRat_" + k), seguro: v("hidImpNFeVeItValSgoRat_" + k), outros: v("hidImpNFeVeItValOtrRat_" + k),
       });
     }
     return { n, out, totalXml: (document.getElementById("spnImpNFeVeDoValLiq") || {}).innerText || "" };
   }, CFOP_POR_CST);
   res.itens = itens.out;
   res.totalXml = itens.totalXml.trim();
+  try { res.estimativa = estimarPrecos(res); } catch (e) { res.estimativa = []; }
   for (const it of itens.out) {
     if (!it.prodCod || !it.codigo) res.travas.push(`Produto sem associação: ${it.desc}`);
     else if (!it.unid || it.unid === "0") res.travas.push(`Produto sem unidade de compra: ${it.desc}`);
@@ -1205,7 +1225,9 @@ export async function lerManifestacao() {
         }
         r1.fornecedor = item.fornecedor;
         r1.chegou = item.data;
+        if (item.por_texto) (r1.avisos = r1.avisos || []).push("A chegada desta nota foi avisada por mensagem de texto no grupo (sem foto) – confira.");
         if (item.por_ocr) (r1.avisos = r1.avisos || []).push("Achei esta nota por uma foto sem código de barras legível (li o número da nota no texto da foto) – confira se é a nota certa.");
+        if ((r1.precos || []).length) aprenderPrecos(r1.precos);
         auto.resultados.push(r1);
         if (r1.etapa === "salvar clicado" || /ensaio/.test(r1.etapa || "")) lancadasAgora++;
       }
@@ -1338,8 +1360,54 @@ function salvarDiagnostico(r, erro) {
   fs.writeFileSync(`${PASTA}/diagnostico.html`, paginaDiagnostico(r, erro));
 }
  
+// ===== tabela de preço e mark-up de cada produto (aprendida da janela "Atualizar informações dos produtos" do Linx) =====
+const ARQ_PRECOS = path.join("dados", "precos.json");
+const chaveProd = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+function lerTabelaPrecos() { try { return JSON.parse(fs.readFileSync(ARQ_PRECOS, "utf8")); } catch { return {}; } }
+function salvarTabelaPrecos(t) { try { fs.mkdirSync("dados", { recursive: true }); fs.writeFileSync(ARQ_PRECOS, JSON.stringify(t, null, 1)); } catch (e) { console.error("precos.json:", e.message); } }
+// ponto de partida: preços e mark-ups vistos no Linx em 30/11/2026 (a cada nota gravada o robô atualiza sozinho)
+const SEMENTE_PRECOS = {
+  "BEATS RED MIX LONG NECK 269ML": [9.84, 35], "BEATS RED MIX 269ML": [7.41, 35], "BUDWEISER 350ML": [4.91, 25],
+  "CERV MICHELOB ULTRA 330ML": [7.32, 25], "PEPSI 350ML": [3.58, 30], "GUARANA ANTARCTICA 2L": [10.87, 30], "PEPSI BLACK 2L": [10.0, 30],
+  "REFRIGERANTE FYS LIMAO LATA 350ML": [2.89, 50], "HEINEKEN 350ML": [6.41, 25],
+};
+const TAB_PRECOS = (() => {
+  const t = lerTabelaPrecos();
+  for (const [k, [preco, mk]] of Object.entries(SEMENTE_PRECOS)) if (!t[k]) t[k] = { preco, mk, data: "30/11/2026" };
+  return t;
+})();
+function aprenderPrecos(precos) {
+  const hoje = new Date().toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
+  for (const p of precos || []) {
+    const k = chaveProd(p.produto);
+    const preco = num(p.atual), mk = num(p.mkAtual);
+    if (k && preco > 0) TAB_PRECOS[k] = { preco, mk: mk > 0 ? mk : (TAB_PRECOS[k] || {}).mk, data: hoje };
+  }
+}
+// custo de cada unidade (com desconto, ST e frete rateados pelo total da nota) e preço pelo mark-up do Linx: custo × (1 + MK)
+function estimarPrecos(res) {
+  const itens = res.itens || [];
+  // valor de cada item como o Linx calcula: total − desconto + ICMS-ST + FCP-ST + IPI + frete/seguro/outros rateados
+  const valorItem = (it) => num(it.total) - num(it.desconto) + num(it.st) + num(it.fcpst) + num(it.ipi) + num(it.frete) + num(it.seguro) + num(it.outros);
+  const soma = itens.reduce((a, it) => a + valorItem(it), 0);
+  const totNota = num(res.totalXml) || soma;
+  // se sobrar diferença para o total da nota (algo que não veio por item), rateia proporcionalmente
+  const ajuste = soma > 0 && Math.abs(totNota - soma) > 0.05 ? totNota / soma : 1;
+  const out = [];
+  for (const it of itens) {
+    const unid = num(it.qtd) * (num(it.fator) || 1);
+    if (!(unid > 0)) continue;
+    const custo = (valorItem(it) * ajuste) / unid;
+    const t = TAB_PRECOS[chaveProd(it.prodDsc)] || null;
+    const mk = t && t.mk > 0 ? t.mk : null;
+    out.push({ produto: it.prodDsc || it.desc, custo, atual: t ? t.preco : null, mk, sugerido: mk ? custo * (1 + mk / 100) : null });
+  }
+  return out;
+}
+ 
 // ===== mensagens do WhatsApp: formato limpo =====
 const num = (x) => parseFloat(String(x || "").replace(/\./g, "").replace(",", ".")) || 0;
+const nn = (x) => (typeof x === "number" ? x : num(x));
 const reais = (x) => "R$ " + (typeof x === "number" ? x : num(x)).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const milhar = (n) => String(parseInt(String(n).replace(/\D/g, ""), 10) || n).replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 const curto = (t) => String(t || "").split("(")[0].replace(/\s+(LTDA|EIRELI|S\/A|S\.A\.|ME|EPP)\b.*$/i, "").trim();
@@ -1354,16 +1422,34 @@ function produtosCustoSubiu(alertas) {
 function blocoPrecos(x) {
   const P = x.precos || [];
   const L = [];
+  const MAX = 15;
+  const linha = (nome, custo, atual, sug, mk) => {
+    const seta = !atual ? "" : sug > atual + 0.004 ? " ⬆️" : sug < atual - 0.004 ? " ⬇️" : " =";
+    const abaixo = custo && atual && atual < custo ? "  ⚠️ *vendendo abaixo do custo*" : "";
+    return [`• ${nome}`, `   custo ${reais(custo)} · hoje ${atual ? reais(atual) : "?"} → sugerido ${reais(sug)}${nn(mk) ? ` (MK ${nn(mk).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%)` : ""}${seta}${abaixo}`];
+  };
+  // mais importantes primeiro: abaixo do custo, depois a maior diferença entre o preço de hoje e o sugerido
+  const ordenar = (arr) => arr.sort((a, b) => ((b.atual && b.atual < b.custo) - (a.atual && a.atual < a.custo)) || (Math.abs((b.sug - (b.atual || b.sug)) / (b.atual || 1)) - Math.abs((a.sug - (a.atual || a.sug)) / (a.atual || 1))));
   if (P.length) {
-    L.push("", "💲 *Sugestão de preço do Linx* (nada foi alterado – quem decide é a Maria)");
-    for (const p of P) {
-      const atual = num(p.atual), sug = num(p.sugerido), custo = num(p.custo);
-      let seta = sug > atual + 0.004 ? "⬆️" : sug < atual - 0.004 ? "⬇️" : "=";
-      L.push(`• ${p.produto}`);
-      L.push(`   custo ${reais(custo)} · hoje ${reais(atual)} → sugerido ${reais(sug)} ${seta}` + (custo && atual < custo ? "  ⚠️ *vendendo abaixo do custo*" : ""));
+    L.push("", "💲 *Sugestão de preço do Linx (pelo mark-up)* – nada foi alterado, quem decide é a Maria");
+    const arr = ordenar(P.map((p) => ({ nome: p.produto, custo: num(p.custo), atual: num(p.atual), sug: num(p.sugerido), mk: p.mkSugerido || p.mkAtual })));
+    for (const a of arr.slice(0, MAX)) L.push(...linha(a.nome, a.custo, a.atual, a.sug, a.mk));
+    if (arr.length > MAX) L.push(`   … e mais ${arr.length - MAX} produtos (lista completa no diagnóstico)`);
+  } else {
+    const E = (x.estimativa || []).filter((e) => e.sugerido);
+    const semMk = (x.estimativa || []).filter((e) => !e.sugerido);
+    if (E.length) {
+      L.push("", "💲 *Sugestão de preço pelo mark-up do Linx* (custo desta nota × mark-up do produto) – nada foi alterado");
+      const arr = ordenar(E.map((e) => ({ nome: e.produto, custo: e.custo, atual: e.atual, sug: e.sugerido, mk: e.mk })));
+      for (const a of arr.slice(0, MAX)) L.push(...linha(a.nome, a.custo, a.atual, a.sug, a.mk));
+      if (arr.length > MAX) L.push(`   … e mais ${arr.length - MAX} produtos`);
     }
-  } else if ((x.sugestaoPreco || []).length) {
-    L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
+    if (semMk.length) {
+      L.push("", `🧾 Custo por unidade nesta nota (mark-up ainda não conhecido pelo robô):`);
+      for (const e of semMk.slice(0, MAX)) L.push(`• ${e.produto}: ${reais(e.custo)}`);
+      if (semMk.length > MAX) L.push(`   … e mais ${semMk.length - MAX} produtos`);
+    }
+    if (!E.length && !semMk.length && (x.sugestaoPreco || []).length) L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
   }
   const subiu = produtosCustoSubiu(x.alertasSalvar);
   if (subiu.length && !P.length) L.push("", `📈 Custo variou mais de 10%: ${subiu.join(", ")}`);
@@ -1380,7 +1466,8 @@ function blocoNota(x, tipo) {
     L.push(...blocoPrecos(x));
   } else if (tipo === "ensaio") {
     L.push(`🧪 *${cab} pronta para lançar* (ensaio, nada gravado)`);
-    L.push(`💰 ${reais(f.total)} · 📦 ${(x.itens || []).length} produtos`);
+    L.push(`💰 ${reais(f.total || x.totalXml)} · 📦 ${(x.itens || []).length} produtos`);
+    L.push(...blocoPrecos(x));
   } else if (tipo === "duvida") {
     L.push(`⚠️ *${cab}*: cliquei em Salvar, mas não consegui confirmar. Confira no Linx antes de lançar de novo.`);
   } else if (tipo === "trava") {
@@ -1409,9 +1496,12 @@ async function main() {
   }
  
   if (modo === "auto") {
+    salvarTabelaPrecos(TAB_PRECOS);
     const A = r.auto || { resultados: [], esperando: [] };
     const gravar = (env.GRAVAR || "").trim() === "sim";
     const L = [gravar ? "🤖 *Robô de notas*" : "🧪 *Robô de notas – ensaio (nada gravado)*", ""];
+    if (!gravar && (env.GITHUB_EVENT_NAME || "") === "schedule")
+      L.push("⚠️ Esta foi uma rodada *automática* e não gravou nada: a variável *GRAVAR_AUTO* do GitHub não está como *sim* (Settings → Secrets and variables → Actions → aba Variables).", "");
     const ok = A.resultados.filter((x) => x.gravada);
     const ens = A.resultados.filter((x) => !x.erro && !x.gravada && /ensaio completo/.test(x.etapa || ""));
     const trav = A.resultados.filter((x) => !x.erro && !x.gravada && !/ensaio completo/.test(x.etapa || ""));
@@ -1430,6 +1520,7 @@ async function main() {
       L.push("", "⏳ *Chegaram, mas o Linx ainda não tem a nota*");
       for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
     }
+    if (A.fotos && A.fotos.email && A.fotos.email.erro) L.push("", `⚠️ Não consegui ler o e-mail das notas: ${A.fotos.email.erro}`);
     if (A.fotos && A.fotos.recebidas === 0) {
       L.push("", "⚠️ *O robô não está recebendo as fotos que a equipe manda no grupo* (só as enviadas pelo número conectado). Confira na Green API a opção de receber mensagens recebidas (incoming).");
     }
