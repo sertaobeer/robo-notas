@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 7)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 8)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -238,6 +238,69 @@ def ler_ocr(imagem_bytes):
     return chaves, parece, (numeros_por_ocr(textos) if parece else set())
  
  
+def ler_email_xml():
+    """Lê (sem apagar e sem marcar como lido) os e-mails dos últimos dias e guarda os XML de NF-e
+    destinados ao CNPJ da loja em xml_grupo/<chave>.xml. Só roda se EMAIL_USUARIO e EMAIL_SENHA existirem."""
+    import email
+    import imaplib
+    import zipfile
+    usuario, senha = os.environ.get("EMAIL_USUARIO", "").strip(), os.environ.get("EMAIL_SENHA", "").strip()
+    if not usuario or not senha:
+        return None
+    host = os.environ.get("EMAIL_IMAP", "").strip() or "imap.gmail.com"
+    cnpj_loja = re.sub(r"\D", "", os.environ.get("CNPJ_LOJA", ""))
+    os.makedirs("xml_grupo", exist_ok=True)
+    achadas = []
+ 
+    def guardar(conteudo):
+        ch = re.findall(rb"<chNFe>(\d{44})</chNFe>", conteudo) or re.findall(rb'Id="NFe(\d{44})"', conteudo)
+        dest = re.search(rb"<dest>.*?<CNPJ>(\d{14})</CNPJ>", conteudo, re.S)
+        if not ch or (cnpj_loja and (not dest or dest.group(1).decode() != cnpj_loja)):
+            return
+        c = ch[0].decode()
+        with open(os.path.join("xml_grupo", c + ".xml"), "wb") as fx:
+            fx.write(conteudo)
+        achadas.append(c)
+ 
+    try:
+        M = imaplib.IMAP4_SSL(host, timeout=60)
+        M.login(usuario, senha)
+        M.select("INBOX", readonly=True)
+        desde = (datetime.now(FUSO) - timedelta(days=DIAS)).strftime("%d-%b-%Y")
+        if "gmail" in host:
+            st, dados = M.search(None, "X-GM-RAW", f'"has:attachment (filename:xml OR filename:zip) newer_than:{DIAS}d"')
+        else:
+            st, dados = M.search(None, "SINCE", desde)
+        ids = (dados[0] or b"").split()[-300:]
+        for i in ids:
+            st, msg = M.fetch(i, "(BODY.PEEK[])")
+            if st != "OK" or not msg or not msg[0]:
+                continue
+            em = email.message_from_bytes(msg[0][1])
+            for parte in em.walk():
+                nome = (parte.get_filename() or "").lower()
+                if not nome.endswith((".xml", ".zip")):
+                    continue
+                corpo = parte.get_payload(decode=True) or b""
+                if nome.endswith(".zip"):
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(corpo)) as z:
+                            for n in z.namelist():
+                                if n.lower().endswith(".xml"):
+                                    guardar(z.read(n))
+                    except Exception:
+                        pass
+                else:
+                    guardar(corpo)
+        M.logout()
+    except Exception as e:
+        print(f"Aviso: não consegui ler o e-mail ({host}): {e}")
+        return {"erro": str(e)[:150], "xml": []}
+    achadas = list(dict.fromkeys(achadas))
+    print(f"E-mail: {len(achadas)} XML de NF-e para a loja nos últimos {DIAS} dias")
+    return {"xml": achadas}
+ 
+ 
 # ---------- modos ----------
 def modo_grupos():
     contatos = api("getContacts") or []
@@ -293,6 +356,8 @@ def ler_fotos(vistas):
     ler_fotos.enviadas_img = sum(v for (t, tm), v in tipos.items() if t == "outgoing" and tm in ("imageMessage", "documentMessage"))
     print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
     os.makedirs("xml_grupo", exist_ok=True)
+    textos_chegada = []  # mensagens de texto do tipo "chegou a nota 412326"
+    ler_fotos.textos_chegada = textos_chegada
     candidatas = []  # (timestamp, texto) das fotos de nota sem chave legível
     lidas_ts = []    # horários das fotos em que a chave foi lida
     fotos = outras = 0
@@ -312,6 +377,12 @@ def ler_fotos(vistas):
             chaves += chaves_no_texto(t or "")
         nome_arq = (m.get("fileName") or "").lower()
         nums_ocr = set()
+        if not chaves and tipo in ("textMessage", "extendedTextMessage"):
+            txt = " ".join(t for t in textos if t)
+            if re.search(r"(?i)\b(chegou|chegaram|chegada|recebi|recebemos|nota|nf|nfe|danfe)\b", txt):
+                nums_txt = numeros_por_ocr(txt)
+                if nums_txt:
+                    textos_chegada.append({"quando": f"{quando:%d/%m %H:%M} ({quem})", "numeros": sorted(nums_txt), "dt": quando, "quem": quem})
         if tipo in ("imageMessage", "documentMessage", "stickerMessage") or nome_arq.endswith((".pdf", ".xml", ".jpg", ".jpeg", ".png")):
             fotos += 1
             url = m.get("downloadUrl")
@@ -431,7 +502,15 @@ def modo_status(so_fila=False):
     manifesto = {n["chave"]: n for n in (linx.get("manifesto") or [])}
     lanc = (linx.get("lancadas") or {}).get("lista") or []
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    email_info = ler_email_xml()
     hoje = datetime.now(FUSO)
+    # XMLs guardados (grupo ou e-mail), por número da nota: servem para lançar mesmo quando o Linx ainda não tem a nota
+    xml_por_num = {}
+    if os.path.isdir("xml_grupo"):
+        for arq in os.listdir("xml_grupo"):
+            c = arq[:-4]
+            if len(c) == 44 and c.isdigit():
+                xml_por_num.setdefault(str(int(c[25:34])), []).append(c)
  
     pend = linx.get("pendentes")
     pend_nums = {str(int(p["numero"])) for p in pend} if pend is not None else None
@@ -472,6 +551,35 @@ def modo_status(so_fila=False):
             resgatadas += 1  # nota já lançada: não precisa avisar
             continue
         ainda_ilegiveis.append(sc["quando"])
+    # avisos de chegada por texto ("chegou a nota 412326"): mesma busca, mas sem avisar quando não achar
+    por_texto = 0
+    for sc in getattr(ler_fotos, "textos_chegada", []):
+        nums = set(sc["numeros"])
+        if nums & {str(int(n["chave"][25:34])) for n in notas.values()}:
+            continue
+        cands = [c for c in manifesto if str(int(c[25:34])) in nums and c[20:22] == "55"]
+        cands += [c for n in nums for c in xml_por_num.get(n, []) if c not in cands]
+        if len(cands) == 1:
+            c = cands[0]
+            info = descrever(c)
+            info.update(valida=True, quem=sc["quem"], dt=sc["dt"], quando=f"{sc['dt']:%d/%m %H:%M}", no_linx=None, por_texto=True)
+            notas[c] = info
+            por_texto += 1
+            continue
+        pn = [p for p in (pend or []) if str(int(p["numero"])) in nums]
+        if len(pn) == 1 and not any(x["numero"] == str(int(pn[0]["numero"])) for x in extra_fila):
+            p = pn[0]
+            extra_fila.append({"numero": str(int(p["numero"])), "serie": str(p.get("serie") or "").strip(),
+                               "fornecedor": "(aviso de chegada por mensagem)", "chave": "", "data": f"{sc['dt']:%d/%m/%Y %H:%M}",
+                               "quem": sc["quem"], "xml": False, "por_texto": True})
+            por_texto += 1
+    if por_texto:
+        print(f"Notas com chegada avisada por mensagem de texto: {por_texto}")
+    # nota achada só pelo número: se houver XML guardado com esse número, usa a chave dele
+    for x in extra_fila:
+        cs = xml_por_num.get(x["numero"], [])
+        if len(cs) == 1:
+            x["chave"], x["xml"] = cs[0], True
     if hasattr(ler_fotos, "sem_chave"):
         ler_fotos.ilegiveis = ainda_ilegiveis
         sem_codigo = len(ainda_ilegiveis)
@@ -519,7 +627,8 @@ def modo_status(so_fila=False):
                     "xml": os.path.exists(os.path.join("xml_grupo", n["chave"] + ".xml"))}
         na_fila_linx = lambda n: pend_nums is not None and str(int(n["chave"][25:34])) in pend_nums
         ordem = sorted(pendentes, key=lambda x: x["dt"])
-        fila = [item(n) | ({"por_ocr": True} if n.get("por_ocr") else {}) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
+        marca = lambda n: ({"por_ocr": True} if n.get("por_ocr") else {}) | ({"por_texto": True} if n.get("por_texto") else {})
+        fila = [item(n) | marca(n) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
         fila += [x for x in extra_fila if not any(f["numero"] == x["numero"] for f in fila)]
         # está na Manifestação mas não na fila do Linx: ou já foi lançada, ou o Linx só tem o resumo (falta Ciência/XML)
         verificar = [item(n) for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] in manifesto]
@@ -528,7 +637,8 @@ def modo_status(so_fila=False):
         with open("fila.json", "w", encoding="utf-8") as f:
             json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando,
                        "fotos": {"lidas": fotos, "sem_codigo": sem_codigo,
-                                 "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None), "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
+                                 "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None),
+                                 "email": email_info, "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
                       f, ensure_ascii=False, indent=1)
         print(f"A verificar (na Manifestação, fora da fila do Linx): {len(verificar)}")
         print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
