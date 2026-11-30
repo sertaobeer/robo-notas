@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 36)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 37)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1419,37 +1419,51 @@ function produtosCustoSubiu(alertas) {
   }
   return [...new Set(nomes)];
 }
+// avalia se o preço de hoje compensa, comparando com o preço pelo mark-up do Linx (custo × (1 + MK))
+function avaliarPreco(custo, atual, sug, mk) {
+  const pct = (v) => v.toLocaleString("pt-BR", { maximumFractionDigits: 0 }) + "%";
+  if (!atual || !custo) return { tipo: "sem", txt: "❔ sem preço de venda conhecido para comparar" };
+  const mkReal = (atual / custo - 1) * 100;
+  const lucro = atual - custo;
+  if (atual < custo - 0.004) return { tipo: "prejuizo", txt: `❌ *PREJUÍZO*: vende ${reais(atual)}, custa ${reais(custo)} (perde ${reais(-lucro)} por unidade). Pelo mark-up seria ${reais(sug)}` };
+  if (!sug || !nn(mk)) return { tipo: "info", txt: `ℹ️ lucro ${reais(lucro)} por unidade (mark-up real ${pct(mkReal)}); mark-up do Linx não informado` };
+  if (atual < sug * 0.98) return { tipo: "baixo", txt: `⚠️ *abaixo do mark-up*: lucro ${reais(lucro)} por unidade (mark-up real ${pct(mkReal)}, o Linx pede ${pct(nn(mk))}). Sugestão: ${reais(sug)}` };
+  if (atual > sug * 1.25) return { tipo: "alto", txt: `🔎 bem *acima* do mark-up (real ${pct(mkReal)}, Linx ${pct(nn(mk))}): está ok, mas confira se não ficou caro frente à concorrência` };
+  return { tipo: "ok", txt: `✅ preço ok (mark-up real ${pct(mkReal)}, Linx ${pct(nn(mk))}; lucro ${reais(lucro)} por unidade)` };
+}
 function blocoPrecos(x) {
   const P = x.precos || [];
   const L = [];
   const MAX = 15;
-  const linha = (nome, custo, atual, sug, mk) => {
-    const seta = !atual ? "" : sug > atual + 0.004 ? " ⬆️" : sug < atual - 0.004 ? " ⬇️" : " =";
-    const abaixo = custo && atual && atual < custo ? "  ⚠️ *vendendo abaixo do custo*" : "";
-    return [`• ${nome}`, `   custo ${reais(custo)} · hoje ${atual ? reais(atual) : "?"} → sugerido ${reais(sug)}${nn(mk) ? ` (MK ${nn(mk).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%)` : ""}${seta}${abaixo}`];
+  const peso = { prejuizo: 0, baixo: 1, alto: 2, info: 3, ok: 4, sem: 5 };
+  const montar = (arr, titulo) => {
+    const av = arr.map((a) => ({ ...a, av: avaliarPreco(a.custo, a.atual, a.sug, a.mk) }));
+    av.sort((a, b) => peso[a.av.tipo] - peso[b.av.tipo]);
+    const cont = (t) => av.filter((a) => a.av.tipo === t).length;
+    L.push("", titulo);
+    const partes = [];
+    if (cont("prejuizo")) partes.push(`❌ ${cont("prejuizo")} no prejuízo`);
+    if (cont("baixo")) partes.push(`⚠️ ${cont("baixo")} abaixo do mark-up`);
+    if (cont("ok") + cont("alto")) partes.push(`✅ ${cont("ok") + cont("alto")} ok`);
+    if (cont("info") + cont("sem")) partes.push(`❔ ${cont("info") + cont("sem")} sem comparação`);
+    L.push(`Resumo: ${partes.join(" · ") || "—"}`);
+    for (const a of av.slice(0, MAX)) {
+      L.push(`• *${a.nome}*`);
+      L.push(`   compra ${reais(a.custo)} · venda hoje ${a.atual ? reais(a.atual) : "?"} · pelo mark-up ${a.sug ? reais(a.sug) : "?"}`);
+      L.push(`   ${a.av.txt}`);
+    }
+    if (av.length > MAX) L.push(`   … e mais ${av.length - MAX} produtos (os que estão ok não foram listados)`);
+    if (cont("prejuizo") || cont("baixo")) L.push("👉 Precisa de ajuste: os itens com ❌ e ⚠️ (nada foi alterado no Linx – quem decide é a Maria)");
+    else L.push("👉 Nenhum preço precisa de ajuste pelo mark-up do Linx.");
   };
-  // mais importantes primeiro: abaixo do custo, depois a maior diferença entre o preço de hoje e o sugerido
-  const ordenar = (arr) => arr.sort((a, b) => ((b.atual && b.atual < b.custo) - (a.atual && a.atual < a.custo)) || (Math.abs((b.sug - (b.atual || b.sug)) / (b.atual || 1)) - Math.abs((a.sug - (a.atual || a.sug)) / (a.atual || 1))));
   if (P.length) {
-    L.push("", "💲 *Sugestão de preço do Linx (pelo mark-up)* – nada foi alterado, quem decide é a Maria");
-    const arr = ordenar(P.map((p) => ({ nome: p.produto, custo: num(p.custo), atual: num(p.atual), sug: num(p.sugerido), mk: p.mkSugerido || p.mkAtual })));
-    for (const a of arr.slice(0, MAX)) L.push(...linha(a.nome, a.custo, a.atual, a.sug, a.mk));
-    if (arr.length > MAX) L.push(`   … e mais ${arr.length - MAX} produtos (lista completa no diagnóstico)`);
+    montar(P.map((p) => ({ nome: p.produto, custo: num(p.custo), atual: num(p.atual), sug: num(p.sugerido), mk: p.mkSugerido || p.mkAtual })),
+      "💲 *Os preços compensam?* (custo desta nota × mark-up do Linx)");
   } else {
-    const E = (x.estimativa || []).filter((e) => e.sugerido);
-    const semMk = (x.estimativa || []).filter((e) => !e.sugerido);
-    if (E.length) {
-      L.push("", "💲 *Sugestão de preço pelo mark-up do Linx* (custo desta nota × mark-up do produto) – nada foi alterado");
-      const arr = ordenar(E.map((e) => ({ nome: e.produto, custo: e.custo, atual: e.atual, sug: e.sugerido, mk: e.mk })));
-      for (const a of arr.slice(0, MAX)) L.push(...linha(a.nome, a.custo, a.atual, a.sug, a.mk));
-      if (arr.length > MAX) L.push(`   … e mais ${arr.length - MAX} produtos`);
-    }
-    if (semMk.length) {
-      L.push("", `🧾 Custo por unidade nesta nota (mark-up ainda não conhecido pelo robô):`);
-      for (const e of semMk.slice(0, MAX)) L.push(`• ${e.produto}: ${reais(e.custo)}`);
-      if (semMk.length > MAX) L.push(`   … e mais ${semMk.length - MAX} produtos`);
-    }
-    if (!E.length && !semMk.length && (x.sugestaoPreco || []).length) L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
+    const E = x.estimativa || [];
+    if (E.length) montar(E.map((e) => ({ nome: e.produto, custo: e.custo, atual: e.atual, sug: e.sugerido, mk: e.mk })),
+      "💲 *Os preços compensam?* (custo desta nota × mark-up do Linx)");
+    else if ((x.sugestaoPreco || []).length) L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
   }
   const subiu = produtosCustoSubiu(x.alertasSalvar);
   if (subiu.length && !P.length) L.push("", `📈 Custo variou mais de 10%: ${subiu.join(", ")}`);
@@ -1482,6 +1496,25 @@ function blocoNota(x, tipo) {
  
 async function main() {
   const modo = (env.MODO || "valer").trim();
+  if (modo === "teste_precos") {
+    // dados reais das janelas "Atualizar informações dos produtos" das notas lançadas à mão em 30/11/2026
+    const linha = (produto, custo, atual, sugerido, mk) => ({ produto, custo, atual, sugerido, mkAtual: mk });
+    const exemplos = [
+      { nota: "412326", fornecedor: "DISFROTA DISTRIBUIDORA DE BEBIDAS EIRELI", formulario: { entrada: "27/11/2026", hora: "", total: "14.687,31" }, itens: new Array(41).fill({}),
+        precos: [linha("BEATS RED MIX LONG NECK 269ML", "6,63", "9,84", "8,95", "35,00"), linha("BEATS RED MIX 269ML", "5,19", "7,41", "7,01", "35,00"),
+          linha("BUDWEISER 350ML", "3,82", "4,91", "4,78", "25,00"), linha("CERV MICHELOB ULTRA 330ML", "5,66", "7,32", "7,07", "25,00"),
+          linha("PEPSI 350ML", "2,50", "3,58", "3,25", "30,00"), linha("GUARANA ANTARCTICA 2L", "8,16", "10,87", "10,61", "30,00"),
+          linha("PEPSI BLACK 2L", "7,49", "10,00", "9,74", "30,00")] },
+      { nota: "249928", fornecedor: "FORTE DISTRIBUIDORA DE BEBIDAS LTDA", formulario: { entrada: "24/11/2026", hora: "", total: "570,15" }, itens: new Array(2).fill({}),
+        precos: [linha("REFRIGERANTE FYS LIMAO LATA 350ML", "2,65", "2,89", "3,98", "50,00"), linha("HEINEKEN 350ML", "4,73", "6,41", "5,91", "25,00")] },
+    ];
+    const L = ["🧪 *Robô de notas – teste da análise de preços*", "(notas da Ambev e da Forte lançadas hoje à mão; é só um exemplo de como a mensagem vai chegar)", ""];
+    exemplos.forEach((x, k) => { if (k) L.push("", "———"); L.push(...blocoNota(x, "ok")); });
+    const texto = L.join("\n");
+    console.log(texto);
+    if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID);
+    return;
+  }
   let r;
   try {
     r = await lerManifestacao();
