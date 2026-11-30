@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 37)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 38)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1431,56 +1431,48 @@ function avaliarPreco(custo, atual, sug, mk) {
   if (atual > sug * 1.25) return { tipo: "alto", txt: `🔎 bem *acima* do mark-up (real ${pct(mkReal)}, Linx ${pct(nn(mk))}): está ok, mas confira se não ficou caro frente à concorrência` };
   return { tipo: "ok", txt: `✅ preço ok (mark-up real ${pct(mkReal)}, Linx ${pct(nn(mk))}; lucro ${reais(lucro)} por unidade)` };
 }
+// versão curta: só lista o que precisa de ajuste; o que está ok vira uma contagem
 function blocoPrecos(x) {
   const P = x.precos || [];
   const L = [];
-  const MAX = 15;
-  const peso = { prejuizo: 0, baixo: 1, alto: 2, info: 3, ok: 4, sem: 5 };
-  const montar = (arr, titulo) => {
-    const av = arr.map((a) => ({ ...a, av: avaliarPreco(a.custo, a.atual, a.sug, a.mk) }));
-    av.sort((a, b) => peso[a.av.tipo] - peso[b.av.tipo]);
-    const cont = (t) => av.filter((a) => a.av.tipo === t).length;
-    L.push("", titulo);
-    const partes = [];
-    if (cont("prejuizo")) partes.push(`❌ ${cont("prejuizo")} no prejuízo`);
-    if (cont("baixo")) partes.push(`⚠️ ${cont("baixo")} abaixo do mark-up`);
-    if (cont("ok") + cont("alto")) partes.push(`✅ ${cont("ok") + cont("alto")} ok`);
-    if (cont("info") + cont("sem")) partes.push(`❔ ${cont("info") + cont("sem")} sem comparação`);
-    L.push(`Resumo: ${partes.join(" · ") || "—"}`);
-    for (const a of av.slice(0, MAX)) {
-      L.push(`• *${a.nome}*`);
-      L.push(`   compra ${reais(a.custo)} · venda hoje ${a.atual ? reais(a.atual) : "?"} · pelo mark-up ${a.sug ? reais(a.sug) : "?"}`);
-      L.push(`   ${a.av.txt}`);
-    }
-    if (av.length > MAX) L.push(`   … e mais ${av.length - MAX} produtos (os que estão ok não foram listados)`);
-    if (cont("prejuizo") || cont("baixo")) L.push("👉 Precisa de ajuste: os itens com ❌ e ⚠️ (nada foi alterado no Linx – quem decide é a Maria)");
-    else L.push("👉 Nenhum preço precisa de ajuste pelo mark-up do Linx.");
-  };
-  if (P.length) {
-    montar(P.map((p) => ({ nome: p.produto, custo: num(p.custo), atual: num(p.atual), sug: num(p.sugerido), mk: p.mkSugerido || p.mkAtual })),
-      "💲 *Os preços compensam?* (custo desta nota × mark-up do Linx)");
-  } else {
-    const E = x.estimativa || [];
-    if (E.length) montar(E.map((e) => ({ nome: e.produto, custo: e.custo, atual: e.atual, sug: e.sugerido, mk: e.mk })),
-      "💲 *Os preços compensam?* (custo desta nota × mark-up do Linx)");
-    else if ((x.sugestaoPreco || []).length) L.push("", "💲 O Linx mostrou sugestão de preço (veja o diagnóstico; nada foi alterado).");
+  const MAX = 10;
+  const cents = (v) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  let arr = [];
+  if (P.length) arr = P.map((p) => ({ nome: p.produto, custo: num(p.custo), atual: num(p.atual), sug: num(p.sugerido), mk: p.mkSugerido || p.mkAtual }));
+  else if ((x.estimativa || []).length) arr = x.estimativa.map((e) => ({ nome: e.produto, custo: e.custo, atual: e.atual, sug: e.sugerido, mk: e.mk }));
+  if (!arr.length) {
+    if ((x.sugestaoPreco || []).length) L.push("💲 O Linx mostrou sugestão de preço (veja o diagnóstico).");
+    return L;
   }
-  const subiu = produtosCustoSubiu(x.alertasSalvar);
-  if (subiu.length && !P.length) L.push("", `📈 Custo variou mais de 10%: ${subiu.join(", ")}`);
+  const av = arr.map((a) => ({ ...a, av: avaliarPreco(a.custo, a.atual, a.sug, a.mk) }));
+  const prej = av.filter((a) => a.av.tipo === "prejuizo");
+  const baixo = av.filter((a) => a.av.tipo === "baixo");
+  const ok = av.filter((a) => a.av.tipo === "ok" || a.av.tipo === "alto");
+  const sem = av.filter((a) => a.av.tipo === "sem" || a.av.tipo === "info");
+  const partes = [];
+  if (ok.length) partes.push(`${ok.length} ok ✅`);
+  if (baixo.length) partes.push(`${baixo.length} abaixo do mark-up ⚠️`);
+  if (prej.length) partes.push(`${prej.length} no prejuízo ❌`);
+  if (sem.length) partes.push(`${sem.length} sem preço para comparar`);
+  L.push(`💲 Preços: ${partes.join(" · ")}`);
+  const ajustar = [...prej, ...baixo];
+  for (const a of ajustar.slice(0, MAX)) {
+    const ic = a.av.tipo === "prejuizo" ? "❌" : "⚠️";
+    L.push(`${ic} ${a.nome}: compra ${cents(a.custo)} · vende ${cents(a.atual)} · mark-up pede *${cents(a.sug)}*`);
+  }
+  if (ajustar.length > MAX) L.push(`   … e mais ${ajustar.length - MAX} para ajustar`);
   return L;
 }
 function blocoNota(x, tipo) {
-  const forn = curto(x.fornecedor || x.identificacao?.fornecedor || "");
+  const forn = curto(x.fornecedor || x.identificacao?.fornecedor || "").replace(/\s+(DISTRIBUIDORA|DISTRIBUICAO|DISTRIBUIÇÃO|COMERCIO|COMÉRCIO|INDUSTRIA|INDÚSTRIA)\b.*$/i, "");
   const cab = `${forn ? forn + " · " : ""}nota ${milhar(x.nota)}`;
   const L = [];
   const f = x.formulario || {};
   if (tipo === "ok") {
-    L.push(`✅ *${cab} lançada*`);
-    L.push(`📅 Entrada ${f.entrada || ""} ${f.hora || ""} · 💰 ${reais(f.total)} · 📦 ${(x.itens || []).length} produtos`);
+    L.push(`✅ *${cab} lançada* · 📅 ${String(f.entrada || "").slice(0, 5)} · 💰 ${reais(f.total)} · 📦 ${(x.itens || []).length} itens`);
     L.push(...blocoPrecos(x));
   } else if (tipo === "ensaio") {
-    L.push(`🧪 *${cab} pronta para lançar* (ensaio, nada gravado)`);
-    L.push(`💰 ${reais(f.total || x.totalXml)} · 📦 ${(x.itens || []).length} produtos`);
+    L.push(`🧪 *${cab} pronta para lançar* · 💰 ${reais(f.total || x.totalXml)} · 📦 ${(x.itens || []).length} itens`);
     L.push(...blocoPrecos(x));
   } else if (tipo === "duvida") {
     L.push(`⚠️ *${cab}*: cliquei em Salvar, mas não consegui confirmar. Confira no Linx antes de lançar de novo.`);
@@ -1508,8 +1500,8 @@ async function main() {
       { nota: "249928", fornecedor: "FORTE DISTRIBUIDORA DE BEBIDAS LTDA", formulario: { entrada: "24/11/2026", hora: "", total: "570,15" }, itens: new Array(2).fill({}),
         precos: [linha("REFRIGERANTE FYS LIMAO LATA 350ML", "2,65", "2,89", "3,98", "50,00"), linha("HEINEKEN 350ML", "4,73", "6,41", "5,91", "25,00")] },
     ];
-    const L = ["🧪 *Robô de notas – teste da análise de preços*", "(notas da Ambev e da Forte lançadas hoje à mão; é só um exemplo de como a mensagem vai chegar)", ""];
-    exemplos.forEach((x, k) => { if (k) L.push("", "———"); L.push(...blocoNota(x, "ok")); });
+    const L = ["🧪 *Robô de notas – teste dos preços* (notas de hoje)", ""];
+    exemplos.forEach((x, k) => { if (k) L.push(""); L.push(...blocoNota(x, "ok")); });
     const texto = L.join("\n");
     console.log(texto);
     if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID);
