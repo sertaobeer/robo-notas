@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · lancar = lança uma nota · status = relatório · testar/grupos/mapear/mapear_xml = testes (só leitura)"
+        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · teste_precos = manda no WhatsApp um exemplo da análise de preços · lancar = lança uma nota · status = relatório · testar/grupos/mapear/mapear_xml = testes (só leitura)"
         required: true
         default: auto
         type: choice
-        options: [auto, lancar, status, testar, grupos, mapear, mapear_xml]
+        options: [auto, teste_precos, lancar, status, testar, grupos, mapear, mapear_xml]
       nota:
         description: "só para o modo lancar: número da nota (ex.: 249289)"
         required: false
@@ -61,15 +61,24 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr > /dev/null || echo "tesseract não instalou – sigo sem OCR"
  
       - uses: actions/setup-node@v4
-        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto","teste_precos"]'), env.MODO_ESCOLHIDO)
         with:
           node-version: 20
  
       - name: Instalar o navegador
-        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
+        if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto","teste_precos"]'), env.MODO_ESCOLHIDO)
         run: |
           npm install --no-save playwright@1.49.1
-          npx playwright install --with-deps chromium
+          if [ "$MODO_ESCOLHIDO" != "teste_precos" ]; then npx playwright install --with-deps chromium; fi
+ 
+      - name: Testar a mensagem de preços (manda um exemplo no WhatsApp)
+        if: env.MODO_ESCOLHIDO == 'teste_precos'
+        env:
+          MODO: teste_precos
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: node robo.mjs
  
       - name: Ler o Linx (Manifestação e notas lançadas)
         if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
@@ -94,7 +103,7 @@ jobs:
           exit 1
  
       - name: Ler as fotos (relatório ou fila de lançamento)
-        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'mapear_xml' && env.MODO_ESCOLHIDO != 'lancar'
+        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'mapear_xml' && env.MODO_ESCOLHIDO != 'lancar' && env.MODO_ESCOLHIDO != 'teste_precos'
         env:
           MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'fila' || env.MODO_ESCOLHIDO }}
           API_URL: ${{ secrets.API_URL }}
