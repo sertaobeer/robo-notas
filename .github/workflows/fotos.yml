@@ -46,6 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
  
+      # memória do robô entre as rodadas: preços/mark-ups aprendidos do Linx
+      - name: Recuperar a memória do robô
+        uses: actions/cache/restore@v4
+        with:
+          path: dados
+          key: robo-dados-${{ github.run_id }}
+          restore-keys: robo-dados-
+ 
       - name: Instalar o leitor de código de barras
         run: |
           pip install --quiet zxing-cpp pillow pymupdf
@@ -93,6 +101,11 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
           GRUPO_FOTOS_ID: ${{ secrets.GRUPO_FOTOS_ID }}
+          # opcional: e-mail onde os fornecedores mandam o XML das notas (o robô só lê, não apaga nem marca como lido)
+          EMAIL_IMAP: ${{ secrets.EMAIL_IMAP }}
+          EMAIL_USUARIO: ${{ secrets.EMAIL_USUARIO }}
+          EMAIL_SENHA: ${{ secrets.EMAIL_SENHA }}
+          CNPJ_LOJA: "37464507000378"
         run: python3 fotos.py
  
       - name: Lançar as notas da fila
@@ -116,6 +129,13 @@ jobs:
             if [ $t -lt 3 ]; then sleep 90; fi
           done
           exit 1
+ 
+      - name: Guardar a memória do robô
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: dados
+          key: robo-dados-${{ github.run_id }}
  
       - name: Guardar os prints do Linx
         if: always() && contains(fromJSON('["status","mapear","mapear_xml","lancar","auto"]'), env.MODO_ESCOLHIDO)
