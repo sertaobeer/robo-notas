@@ -583,9 +583,23 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       await frB.locator("#edtArquivo").setInputFiles(path.join("xml_grupo", chave + ".xml")).catch(() => {});
       res.importadoPor = "XML do grupo";
       res.avisos.push("Usei o XML que foi mandado no grupo.");
-      await esperar(2500);
-      await fecharBuscarArquivo(nav);
-      linha = { veioDoXml: true };
+      // depois de escolher o arquivo, é preciso clicar em "Importar" (barra da janela Buscar Arquivo)
+      await frB.evaluate(() => { try { jQ("#edtArquivo").trigger("focus"); } catch (e) {} try { Importar(); } catch (e) {} }).catch(() => {});
+      await foto("N0x. XML do grupo enviado pelo 'Importar' do Buscar Arquivo");
+      let abriuAjustes = false;
+      for (let i = 0; i < 30 && !abriuAjustes; i++) {
+        await esperar(1000);
+        abriuAjustes = await fr.evaluate(() => { const d = document.getElementById("divDadosImportar"); return !!(d && d.offsetParent !== null); }).catch(() => false);
+      }
+      if (abriuAjustes) {
+        await fecharBuscarArquivo(nav);
+        linha = { veioDoXml: true };
+      } else {
+        // o XML entrou na grade de notas pendentes: abre pela linha, como as outras
+        const g3 = await lerGradeBuscar(frB);
+        linha = g3.find((g) => g.numero === String(parseInt(numeroAlvo, 10)) && String(parseInt(g.serie, 10)) === String(parseInt(chave.slice(22, 25), 10))) || null;
+        if (!linha) res.avisos.push("Mandei o XML ao Linx, mas a nota não apareceu para importar.");
+      }
     }
     if (!linha && chave && (env.CIENCIA_AUTO || "").trim() === "sim" && !res.tentouCiencia) {
       // o Linx só tem o resumo da nota: faz a Ciência da Operação, pede o XML e procura de novo
