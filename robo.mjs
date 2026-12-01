@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 38)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 39)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -959,6 +959,216 @@ async function confirmarGravacao(nav, foto, numero) {
   return out;
 }
  
+ 
+// ===================== CAIXA: lê no Linx o fechamento do turno e as sangrias e manda para o site =====================
+const brNum = (t) => {
+  const m = String(t || "").replace(/\s/g, "").replace(/R\$/g, "").match(/-?[\d.]+,\d+|-?\d+/);
+  return m ? parseFloat(m[0].replace(/\./g, "").replace(",", ".")) : null;
+};
+const ddmmaaaa = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+function diaDoCaixa() {
+  if (/^\d{4}-\d{2}-\d{2}$/.test((env.DIA_CAIXA || "").trim())) return env.DIA_CAIXA.trim();
+  const ontem = new Date(Date.now() - 24 * 3600 * 1000);
+  return ontem.toLocaleDateString("sv-SE", { timeZone: "America/Sao_Paulo" });
+}
+async function abrirRelatorio(nav, foto, grupo, nome, textoDaTela) {
+  for (let t = 0; t < 3; t++) {
+    await abrirMenu(nav, "Relatórios", true);
+    await clicarTexto(nav, "Relatórios");
+    await esperar(900);
+    await clicarTexto(nav, grupo);
+    await esperar(900);
+    if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false });
+    if (await esperarTexto(nav, textoDaTela, 40)) {
+      await esperar(1500);
+      await foto(`C. Relatório ${grupo} → ${nome}`);
+      for (const fr of nav.page.frames()) if (await fr.evaluate((t) => (document.body ? document.body.innerText : "").includes(t), textoDaTela).catch(() => false)) return fr;
+    }
+    await fecharAvisos(nav);
+  }
+  throw new Error(`o relatório ${grupo} → ${nome} não abriu`);
+}
+// preenche o campo de texto que vem logo depois do rótulo (ex.: "Data Inicial") e devolve se conseguiu
+async function preencherDepoisDe(fr, rotulo, valor, ordem = 0) {
+  const alvo = await fr.evaluate(({ rotulo, ordem }) => {
+    const N = (x) => String(x || "").replace(/\s+/g, " ").trim().toUpperCase();
+    const labs = [...document.querySelectorAll("label,span,td,div,b")].filter((e) => N(e.textContent) === N(rotulo) && e.children.length === 0);
+    const lab = labs[ordem];
+    if (!lab) return null;
+    const ins = [...document.querySelectorAll("input")].filter((i) => !["hidden", "checkbox", "radio", "button", "submit", "image"].includes((i.type || "").toLowerCase()));
+    const inp = ins.find((i) => lab.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!inp) return null;
+    if (!inp.id) inp.id = "robo_" + Math.random().toString(36).slice(2);
+    return inp.id;
+  }, { rotulo, ordem }).catch(() => null);
+  if (!alvo) return false;
+  const loc = fr.locator("#" + alvo);
+  await loc.click({ clickCount: 3 }).catch(() => {});
+  await loc.fill("").catch(() => {});
+  await loc.type(valor, { delay: 40 }).catch(() => {});
+  await fr.evaluate(({ id, v }) => {
+    const i = document.getElementById(id);
+    if (i && i.value !== v) i.value = v;
+    for (const ev of ["input", "change", "blur"]) i && i.dispatchEvent(new Event(ev, { bubbles: true }));
+  }, { id: alvo, v: valor }).catch(() => {});
+  return true;
+}
+async function clicarOK(fr) {
+  return fr.evaluate(() => {
+    const vis = (e) => !!e && e.offsetParent !== null;
+    const cands = [...document.querySelectorAll("input[type=button],input[type=submit],button,a,span,div")].filter((e) => vis(e) && /^OK$/i.test(String(e.value || e.innerText || "").trim()));
+    const b = cands.find((e) => e.children.length === 0) || cands[0];
+    if (!b) return false;
+    b.click();
+    return true;
+  }).catch(() => false);
+}
+// lê uma grade: acha a linha de cabeçalho que tem todas as colunas pedidas e junta com as linhas de dados que têm o mesmo nº de células
+async function lerGrade(fr, colunasObrig, linhaOk) {
+  return fr.evaluate(({ colunasObrig, linhaOkSrc }) => {
+    const ok = new Function("r", "return (" + linhaOkSrc + ")(r)");
+    const rows = [...document.querySelectorAll("tr")].map((tr) => [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim()));
+    const cab = rows.find((r) => colunasObrig.every((c) => r.includes(c)));
+    if (!cab) return { erro: "cabeçalho não encontrado", amostra: rows.slice(0, 12) };
+    const dados = rows.filter((r) => r.length === cab.length && r !== cab && ok(r));
+    return { cab, dados };
+  }, { colunasObrig, linhaOkSrc: linhaOk.toString() }).catch((e) => ({ erro: String(e) }));
+}
+async function lerCaixaLinx(nav, foto) {
+  const dia = diaDoCaixa();
+  const diaBR = ddmmaaaa(dia);
+  const amanha = new Date(dia + "T12:00:00Z");
+  amanha.setUTCDate(amanha.getUTCDate() + 1);
+  const amanhaISO = amanha.toISOString().slice(0, 10);
+  const out = { dia, avisos: [] };
+ 
+  // 1) Relatórios → Tesouraria → Movimentação do Turno (o fechamento do turno, por forma de pagamento)
+  const frM = await abrirRelatorio(nav, foto, "Tesouraria", "Movimentação do Turno", "Turnos com diferença");
+  await preencherDepoisDe(frM, "Data Inicial", diaBR);
+  await preencherDepoisDe(frM, "Data Final", diaBR);
+  await foto("C1. Movimentação do Turno: datas " + diaBR);
+  await clicarOK(frM);
+  let sint = null;
+  for (let i = 0; i < 30; i++) {
+    await esperar(1000);
+    sint = await lerGrade(frM, ["Dia", "Suprimento", "Recebido", "Sangria"], (r) => /^\d{2}\/\d{2}\/\d{4}$/.test(r[0]));
+    if (sint && sint.dados && sint.dados.length) break;
+  }
+  await foto("C2. Movimentação do Turno: resultado", JSON.stringify(sint).slice(0, 3000));
+  await nav.salvarPaginas("caixa-movimentacao").catch(() => {});
+  const linha = sint && sint.dados ? sint.dados.find((r) => r[0] === diaBR) : null;
+  if (!linha) {
+    out.avisos.push(`O Linx não mostrou movimento do turno de ${diaBR} (caixa não fechado ou sem vendas).`);
+  } else {
+    const cab = sint.cab;
+    const pares = cab.map((c, i) => [c, brNum(linha[i])]);
+    const val = (nome) => { const p = pares.find(([c]) => c === nome); return p ? p[1] : null; };
+    // as formas aparecem 3 vezes (Recebido, Sangrias, Tesouraria): o 1º bloco começa no 1º "Dinheiro"
+    const ini = cab.indexOf("Dinheiro");
+    const fim = cab.indexOf("Dinheiro", ini + 1) > 0 ? cab.indexOf("Dinheiro", ini + 1) : cab.length;
+    const bloco = pares.slice(ini, fim);
+    const MAPA = { Dinheiro: "din", "Crédito": "cre", "Débito": "deb", Delivery: "ze", Vale: "vale", Ticket: "vale", "A Faturar": "fiado" };
+    const formas = {}, outras = {};
+    let somaBloco = 0;
+    for (const [nome, v] of bloco) {
+      if (v == null || nome === "Troco") continue;
+      somaBloco += v;
+      const k = MAPA[nome];
+      if (k && k !== "ze" && (v !== 0 || ["din", "deb", "cre"].includes(k))) formas[k] = Math.round(((formas[k] || 0) + v) * 100) / 100;
+      else if (!k && v) outras[nome] = v;
+    }
+    const ze = bloco.find(([n]) => n === "Delivery");
+    const recebido = val("Recebido");
+    // o Pix não tem coluna própria no relatório: é o recebido menos todas as outras formas
+    const pix = recebido != null ? Math.round((recebido - somaBloco) * 100) / 100 : null;
+    if (pix != null && pix > 0.009) formas.pix = pix;
+    if (pix != null && pix < -0.009) out.avisos.push(`A soma das formas passou do recebido em ${(-pix).toFixed(2)} – confira o Pix no Linx.`);
+    const troco = bloco.find(([n]) => n === "Troco");
+    if (troco && troco[1]) out.avisos.push(`O Linx mostra troco de ${troco[1].toFixed(2)} no recebido – confira o Pix.`);
+    // turnos (operador, entrada e saída) do relatório analítico
+    const anal = await lerGrade(frM, ["Operador", "Entrada", "Saída", "Recebido"], (r) => /\d{2}\/\d{2}\/\d{4}/.test(r.join(" ")) && !/^Total$/i.test(r[1] || ""));
+    const ci = anal && anal.cab ? { op: anal.cab.indexOf("Operador"), en: anal.cab.indexOf("Entrada"), sa: anal.cab.indexOf("Saída") } : null;
+    out.movimento = {
+      recebido, suprimento: val("Suprimento"), sangria: val("Sangria"), formas, ze: ze ? ze[1] : null, outras, pixCalculado: true,
+      operadores: ci && anal.dados ? anal.dados.filter((r) => r[ci.op]).map((r) => ({ operador: r[ci.op], entrada: r[ci.en], saida: r[ci.sa] })) : [],
+    };
+  }
+ 
+  // 2) Relatórios → Tesouraria → Sangrias/Suprimentos (cada sangria, com hora e nº)
+  try {
+    const frS = await abrirRelatorio(nav, foto, "Tesouraria", "Sangrias/Suprimentos", "Apresentar formas de pagamento zeradas");
+    await preencherDepoisDe(frS, "Data Inicial", diaBR);
+    await preencherDepoisDe(frS, "Data Final", ddmmaaaa(amanhaISO));
+    await clicarOK(frS);
+    let lista = [];
+    for (let i = 0; i < 25; i++) {
+      await esperar(1000);
+      lista = await frS.evaluate(() => {
+        const out = [];
+        const secao = (el) => {
+          for (let e = el; e; e = e.parentElement) {
+            for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
+              const t = (p.innerText || "").trim();
+              if (/^Sangrias\b/i.test(t)) return "sangria";
+              if (/^Suprimentos\b/i.test(t)) return "suprimento";
+            }
+          }
+          return "";
+        };
+        for (const tr of document.querySelectorAll("tr")) {
+          const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
+          const i = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
+          if (i < 0 || c.length < i + 5) continue;
+          out.push({ tipo: secao(tr), quando: c[i], operador: c[i + 1], doc: c[i + 2], maquina: c[i + 3], valorTxt: c[i + 4] });
+        }
+        return out;
+      }).catch(() => []);
+      if (lista.length) break;
+    }
+    await foto("C3. Sangrias/Suprimentos", JSON.stringify(lista).slice(0, 3000));
+    await nav.salvarPaginas("caixa-sangrias").catch(() => {});
+    // o turno do dia D vai das 06:00 de D até as 05:59 de D+1 (mesmo corte do site)
+    const ts = (q) => { const m = q.match(/(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})/); return m ? `${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}` : ""; };
+    const de = `${dia}T06:00`, ate = `${amanhaISO}T06:00`;
+    const noTurno = lista.filter((x) => { const t = ts(x.quando); return t >= de && t < ate; }).map((x) => ({ ...x, valor: Math.abs(brNum(x.valorTxt) || 0) }));
+    out.sangrias = noTurno.filter((x) => x.tipo !== "suprimento");
+    out.suprimentos = noTurno.filter((x) => x.tipo === "suprimento");
+  } catch (e) {
+    out.avisos.push("Não consegui ler as sangrias: " + String(e.message || e).slice(0, 120));
+  }
+ 
+  // 3) Alterações de Formas de Pagamento (só avisa quando houver)
+  try {
+    const frA = await abrirRelatorio(nav, foto, "Tesouraria", "Alterações de Formas de Pagamento", "Selecionar por");
+    await preencherDepoisDe(frA, "Data Inicial", diaBR);
+    await preencherDepoisDe(frA, "Data Final", diaBR);
+    const antes = nav.alertas.length;
+    await clicarOK(frA);
+    await esperar(6000);
+    const semNada = nav.alertas.slice(antes).some((a) => /N[ãa]o existem altera/i.test(a));
+    if (!semNada) {
+      const linhas = await frA.evaluate(() => [...document.querySelectorAll("tr")].map((tr) => (tr.innerText || "").replace(/\s+/g, " ").trim()).filter((t) => /\d{2}\/\d{2}\/\d{4}/.test(t)).slice(0, 30)).catch(() => []);
+      out.alteracoes = linhas;
+      await nav.salvarPaginas("caixa-alteracoes").catch(() => {});
+    } else out.alteracoes = [];
+  } catch (e) {
+    out.avisos.push("Não consegui ler as alterações de forma de pagamento.");
+  }
+  return out;
+}
+async function enviarCaixaAoSite(dados) {
+  const url = (env.SITE_URL || "").replace(/\/+$/, "");
+  if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL e/ou ROBO_TOKEN nos segredos do GitHub");
+  const r = await fetch(url + "/api/robo/linx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+    body: JSON.stringify(dados),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
+  return j;
+}
+ 
 export async function lerManifestacao() {
   const passos = [];
   if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
@@ -974,7 +1184,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => { nav.passo = nome; passos.push({ nome, info, img: await nav.foto().catch(() => "") }); };
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -1055,7 +1265,7 @@ export async function lerManifestacao() {
  
     // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
     // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
-    const pularManifestacao = ["lancar", "auto", "mapear"].includes((env.MODO || "").trim());
+    const pularManifestacao = ["lancar", "auto", "mapear", "caixa"].includes((env.MODO || "").trim());
     if (pularManifestacao) await foto("4. Modo de lançamento: pulo a Manifestação e vou direto às Notas Fiscais");
     else {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
@@ -1259,6 +1469,9 @@ export async function lerManifestacao() {
         await foto("ERRO ao lançar: " + lanc.erro).catch(() => {});
       }
     }
+    if ((env.MODO || "").trim() === "caixa") {
+      caixa = await lerCaixaLinx(nav, foto);
+    }
     if ((env.MODO || "").trim() === "mapear_xml") {
       await nav.salvarPaginas("manifestacao").catch(() => {});
       try {
@@ -1306,7 +1519,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes, caixa };
 }
  
 // ---------- mensagens ----------
@@ -1576,6 +1789,32 @@ async function main() {
     salvarDiagnostico({ ...r, novas: [], texto }, L.erro ? "lançar: " + L.erro : "");
     console.log(texto);
     if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
+    return;
+  }
+  if (modo === "caixa") {
+    const cx = r.caixa || { avisos: ["não li nada"] };
+    const L = [`🧾 *Robô do caixa · turno de ${ddmmaaaa(cx.dia || diaDoCaixa())}*`];
+    let ok = false;
+    try {
+      if (cx.movimento || (cx.sangrias || []).length) {
+        const resp = await enviarCaixaAoSite(cx);
+        ok = true;
+        const m = cx.movimento || {};
+        const f = m.formas || {};
+        const v = (x) => (x == null ? "—" : reais(x));
+        L.push("", `Linx: recebido ${v(m.recebido)}`, `💵 Dinheiro ${v(f.din)} · 💳 Débito ${v(f.deb)} · Crédito ${v(f.cre)} · Pix ${v(f.pix)}`, `🛵 Zé (pago no app) ${v(m.ze)}`, `Troco inicial ${v(m.suprimento)} · Sangrias ${v(m.sangria != null ? Math.abs(m.sangria) : null)} (${(cx.sangrias || []).length})`);
+        L.push("", resp.fechado ? "ℹ️ O turno já estava fechado no site: guardei os números do Linx, mas não mexi nos campos." : resp.preenchidos && resp.preenchidos.length ? `✅ Site atualizado: preenchi ${resp.preenchidos.length} campo(s) que estavam vazios.` : "✅ Site atualizado (os campos já estavam preenchidos; só guardei os números do Linx para comparar).");
+        if ((cx.alteracoes || []).length) L.push("", `⚠️ ${cx.alteracoes.length} troca(s) de forma de pagamento no Linx – veja no site.`);
+      } else L.push("", "Nada para mandar ao site.");
+    } catch (e) {
+      L.push("", "❌ Não consegui mandar para o site: " + String(e.message || e).slice(0, 200));
+    }
+    for (const a of cx.avisos || []) L.push("ℹ️ " + a);
+    const texto = L.join("\n");
+    salvarDiagnostico({ ...r, novas: [], texto }, ok ? "" : "caixa: não enviado");
+    console.log(texto);
+    if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
+    if (!ok && !cx.movimento) process.exit(1);
     return;
   }
   if (modo === "mapear" || modo === "mapear_xml") {
