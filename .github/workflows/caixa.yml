@@ -1,0 +1,66 @@
+name: Robô do caixa - Linx para o site
+ 
+on:
+  schedule:
+    # todo dia às 06:45 de Brasília: lê no Linx o turno do dia anterior e manda para o site da conferência
+    - cron: "45 9 * * *"
+  workflow_dispatch:
+    inputs:
+      dia:
+        description: "Dia do turno (AAAA-MM-DD). Vazio = ontem"
+        required: false
+        default: ""
+ 
+permissions:
+  contents: read
+ 
+concurrency:
+  # mesmo grupo do robô de notas: nunca entram os dois no Linx ao mesmo tempo
+  group: robo-notas-fotos
+  cancel-in-progress: false
+ 
+jobs:
+  caixa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+ 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+ 
+      - name: Instalar o navegador
+        run: |
+          npm install --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+ 
+      - name: Ler o Linx e mandar para o site
+        env:
+          MODO: caixa
+          DIA_CAIXA: ${{ github.event.inputs.dia }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: |
+          for t in 1 2 3; do
+            export TENTATIVA=$t TENTATIVAS=3
+            if node robo.mjs; then exit 0; fi
+            echo "Tentativa $t de 3 falhou."
+            if [ $t -lt 3 ]; then sleep 90; fi
+          done
+          exit 1
+ 
+      - name: Guardar os prints do Linx
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-caixa
+          path: diagnostico/
+          retention-days: 7
+          if-no-files-found: ignore
+ 
