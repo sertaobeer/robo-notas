@@ -1,4 +1,4 @@
-name: Robô do caixa - Linx para o site
+name: Robô do caixa - Linx e Zé para o site
  
 on:
   schedule:
@@ -55,12 +55,27 @@ jobs:
           done
           exit 1
  
-      - name: Guardar os prints do Linx
+      - name: Ler os pedidos do Zé e mandar para o site
+        if: always()
+        env:
+          DIA_CAIXA: ${{ github.event.inputs.dia }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
+          ZE_SENHA: ${{ secrets.ZE_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: node robo_ze.mjs
+ 
+      - name: Guardar os prints do Linx e do Zé
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: diagnostico-caixa
-          path: diagnostico/
+          path: |
+            diagnostico/
+            diagnostico-ze/
           retention-days: 7
           if-no-files-found: ignore
  
