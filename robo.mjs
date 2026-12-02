@@ -1088,7 +1088,16 @@ async function lerCaixaLinx(nav, foto) {
     // turnos (operador, entrada e saída) do relatório analítico
     const anal = await lerGrade(frM, ["Operador", "Entrada", "Saída", "Recebido"], (r) => /\d{2}\/\d{2}\/\d{4}/.test(r.join(" ")) && !/^Total$/i.test(r[1] || ""));
     const ci = anal && anal.cab ? { op: anal.cab.indexOf("Operador"), en: anal.cab.indexOf("Entrada"), sa: anal.cab.indexOf("Saída") } : null;
+    // guarda TODAS as colunas da linha do dia (nome → texto), para o site mostrar e para descobrirmos o que mais aproveitar
+    const vistosNome = {};
+    const colunas = cab.map((c, i) => {
+      vistosNome[c] = (vistosNome[c] || 0) + 1;
+      return { nome: vistosNome[c] > 1 ? `${c} (${vistosNome[c]})` : c, valor: linha[i] };
+    });
+    const colDesc = pares.find(([c]) => /^descontos?$/i.test(c));
+    out.extras = { analitico: anal && anal.cab ? { cab: anal.cab, dados: (anal.dados || []).slice(0, 20) } : null };
     out.movimento = {
+      colunas, descontos: colDesc && colDesc[1] != null ? colDesc[1] : null,
       recebido, suprimento: val("Suprimento"), sangria: val("Sangria"), formas, ze: ze ? ze[1] : null, outras, pixCalculado: true,
       operadores: ci && anal.dados ? anal.dados.filter((r) => r[ci.op]).map((r) => ({ operador: r[ci.op], entrada: r[ci.en], saida: r[ci.sa] })) : [],
     };
@@ -1169,6 +1178,61 @@ async function enviarCaixaAoSite(dados) {
   return j;
 }
  
+// avisa o site como foi cada etapa do robô (a tela do botão "Puxar do Linx" acompanha por aqui)
+async function enviarStatusSite(etapa, ok, mensagem) {
+  const url = (env.SITE_URL || "").replace(/\/+$/, "");
+  if (!url || !env.ROBO_TOKEN) return;
+  const dia = diaDoCaixa();
+  await fetch(url + "/api/robo/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+    body: JSON.stringify({ dia, etapa, ok, mensagem }),
+  }).catch((e) => console.error("status:", e.message));
+}
+
+// MAPEAMENTO (só leitura) dos relatórios do Linx: abre o menu Relatórios, anota cada grupo e cada relatório que existe
+// e guarda o código das telas. Não abre nenhum relatório, não gera nada e não altera nada no Linx.
+async function textosDoMenu(nav) {
+  const out = new Set();
+  for (const fr of nav.page.frames()) {
+    const t = await fr.evaluate(() => {
+      const vis = (e) => e.offsetParent !== null;
+      return [...document.querySelectorAll("a,li,span,div,td")].filter((e) => vis(e) && e.children.length === 0).map((e) => (e.innerText || "").trim()).filter((x) => x && x.length <= 50);
+    }).catch(() => []);
+    t.forEach((x) => out.add(x));
+  }
+  return out;
+}
+async function mapearRelatorios(nav, foto) {
+  const res = { grupos: {}, avisos: [] };
+  await abrirMenu(nav, "Relatórios", true);
+  const antes = await textosDoMenu(nav);
+  await clicarTexto(nav, "Relatórios");
+  await esperar(1200);
+  await foto("R1. Menu Relatórios aberto");
+  await nav.salvarPaginas("r1-relatorios").catch(() => {});
+  const depois = await textosDoMenu(nav);
+  const grupos = [...depois].filter((x) => !antes.has(x)).slice(0, 25);
+  res.gruposEncontrados = grupos;
+  const vistos = new Set(depois);
+  let n = 1;
+  for (const g of grupos) {
+    n++;
+    try {
+      await clicarTexto(nav, g, { tentativas: 4 });
+      await esperar(1000);
+      const t = await textosDoMenu(nav);
+      res.grupos[g] = [...t].filter((x) => !vistos.has(x)).slice(0, 40);
+      t.forEach((x) => vistos.add(x));
+      await foto(`R${n}. Grupo ${g}`, JSON.stringify(res.grupos[g]));
+      await nav.salvarPaginas("r" + n + "-" + g.replace(/\W+/g, "_").slice(0, 20)).catch(() => {});
+    } catch (e) {
+      res.avisos.push(`${g}: ${String(e.message || e).slice(0, 80)}`);
+    }
+  }
+  return res;
+}
+
 export async function lerManifestacao() {
   const passos = [];
   if (!env.LINX_USUARIO || !env.LINX_SENHA) throw new Error("faltam os segredos LINX_USUARIO e/ou LINX_SENHA");
@@ -1265,7 +1329,7 @@ export async function lerManifestacao() {
  
     // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
     // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
-    const pularManifestacao = ["lancar", "auto", "mapear", "caixa"].includes((env.MODO || "").trim());
+    const pularManifestacao = ["lancar", "auto", "mapear", "caixa", "mapear_caixa"].includes((env.MODO || "").trim());
     if (pularManifestacao) await foto("4. Modo de lançamento: pulo a Manifestação e vou direto às Notas Fiscais");
     else {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
@@ -1471,6 +1535,15 @@ export async function lerManifestacao() {
     }
     if ((env.MODO || "").trim() === "caixa") {
       caixa = await lerCaixaLinx(nav, foto);
+    }
+    if ((env.MODO || "").trim() === "mapear_caixa") {
+      try {
+        mapa = await mapearRelatorios(nav, foto);
+      } catch (e3) {
+        mapa = { erro: String(e3 && e3.message ? e3.message : e3) };
+        await nav.salvarPaginas("mapear-caixa-erro").catch(() => {});
+        await foto("ERRO ao mapear relatórios: " + mapa.erro).catch(() => {});
+      }
     }
     if ((env.MODO || "").trim() === "mapear_xml") {
       await nav.salvarPaginas("manifestacao").catch(() => {});
@@ -1727,6 +1800,10 @@ async function main() {
     salvarDiagnostico(e && e.passos ? { passos: e.passos } : null, String(e && e.message ? e.message : e));
     console.error("ERRO:", e.message || e);
     const ultima = !env.TENTATIVA || env.TENTATIVA === env.TENTATIVAS;
+    if (modo === "caixa" && ultima) {
+      await enviarStatusSite("linx", false, String(e.message || e).slice(0, 250));
+      if (env.LEMBRETE_ID) await enviarWhatsApp(`🧾 *Robô do caixa*\n❌ Não consegui ler o Linx: ${String(e.message || e).slice(0, 250)}`, env.LEMBRETE_ID).catch(() => {});
+    }
     if (modo === "valer" && env.LEMBRETE_ID && ultima) {
       await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
     }
@@ -1814,7 +1891,17 @@ async function main() {
     salvarDiagnostico({ ...r, novas: [], texto }, ok ? "" : "caixa: não enviado");
     console.log(texto);
     if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
+    const ultimaTent = !env.TENTATIVA || env.TENTATIVA === env.TENTATIVAS;
+    if (ok) await enviarStatusSite("linx", true, (cx.avisos || []).join(" · ").slice(0, 250));
+    else if (ultimaTent || cx.movimento) await enviarStatusSite("linx", false, (cx.avisos || []).join(" · ").slice(0, 250) || "não consegui mandar para o site");
     if (!ok && !cx.movimento) process.exit(1);
+    return;
+  }
+  if (modo === "mapear_caixa") {
+    salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear_caixa: " + r.mapa.erro : "");
+    fs.mkdirSync(PASTA, { recursive: true });
+    fs.writeFileSync(`${PASTA}/mapa-relatorios.json`, JSON.stringify(r.mapa, null, 1));
+    console.log("Relatórios do Linx:", JSON.stringify(r.mapa, null, 1));
     return;
   }
   if (modo === "mapear" || modo === "mapear_xml") {
