@@ -1265,6 +1265,39 @@ async function mapearRelatorios(nav, foto) {
       res.avisos.push(`${g}: ${String(e.message || e).slice(0, 80)}`);
     }
   }
+  // 2ª parte: abre cada relatório que pode listar as vendas uma a uma (por forma de pagamento) e guarda a tela
+  // com os filtros (só abre; não preenche nem pesquisa nada)
+  res.telas = {};
+  const alvos = [
+    ["Auditoria", "Documentos Dinâmico - Pagamento"],
+    ["Auditoria", "Vendas por Documento Fiscal"],
+    ["Auditoria", "Auditoria de Operações"],
+    ["Tesouraria", "Movimentação de Turno de Pedidos - Dinâmico"],
+    ["Vendas", "Realizadas"],
+    ["Vendas", "por Operador"],
+  ];
+  for (const [g, nome] of alvos) {
+    try {
+      await abrirMenu(nav, "Relatórios", true);
+      await clicarTexto(nav, "Relatórios");
+      await esperar(900);
+      await clicarTexto(nav, g);
+      await esperar(900);
+      if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false, tentativas: 6 });
+      await esperar(5000);
+      await fecharAvisos(nav).catch(() => {});
+      const textos = [];
+      for (const fr of nav.page.frames()) {
+        const t = await fr.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "");
+        if (t && t.length > 40) textos.push(t.replace(/[ \t]+/g, " ").slice(0, 2500));
+      }
+      res.telas[`${g} → ${nome}`] = textos;
+      await foto(`R. ${g} → ${nome}`);
+      await nav.salvarPaginas("t-" + nome.replace(/\W+/g, "_").slice(0, 25)).catch(() => {});
+    } catch (e) {
+      res.avisos.push(`${g} → ${nome}: ${String(e.message || e).slice(0, 80)}`);
+    }
+  }
   return res;
 }
 
