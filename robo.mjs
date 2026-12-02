@@ -1034,6 +1034,25 @@ async function lerGrade(fr, colunasObrig, linhaOk) {
     return { cab, dados };
   }, { colunasObrig, linhaOkSrc: linhaOk.toString() }).catch((e) => ({ erro: String(e) }));
 }
+// Lê o "RESUMO DE VENDAS" da tela Início do Linx: por dia (00h–24h), venda bruta, descontos, acréscimos,
+// cancelamentos, venda líquida, quantidade de documentos e ticket médio (últimos 8 dias com movimento).
+async function lerResumoInicio(nav) {
+  for (const fr of nav.page.frames()) {
+    const txt = await fr.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "");
+    if (!/RESUMO DE VENDAS/i.test(txt)) continue;
+    const dinheiro = (x) => (x == null ? null : Number(String(x).replace(/[^\d,]/g, "").replace(",", ".")));
+    const dias = {};
+    for (const l of txt.split(/\n/)) {
+      const c = l.split("\t").map((x) => x.trim()).filter(Boolean);
+      if (c.length >= 7 && /^\d{2}\/\d{2}$/.test(c[0]) && /^R\$/.test(c[1])) {
+        dias[c[0]] = { bruta: dinheiro(c[1]), descontos: dinheiro(c[2]), acrescimos: dinheiro(c[3]), cancelamentos: dinheiro(c[4]), liquida: dinheiro(c[5]), documentos: Number(c[6]), ticket: dinheiro(c[7]) };
+      }
+    }
+    if (Object.keys(dias).length) return dias;
+  }
+  return null;
+}
+
 async function lerCaixaLinx(nav, foto) {
   const dia = diaDoCaixa();
   const diaBR = ddmmaaaa(dia);
@@ -1041,6 +1060,8 @@ async function lerCaixaLinx(nav, foto) {
   amanha.setUTCDate(amanha.getUTCDate() + 1);
   const amanhaISO = amanha.toISOString().slice(0, 10);
   const out = { dia, avisos: [] };
+  // o resumo do Início só aparece antes de abrir os relatórios
+  const resumoInicio = await lerResumoInicio(nav).catch(() => null);
  
   // 1) Relatórios → Tesouraria → Movimentação do Turno (o fechamento do turno, por forma de pagamento)
   const frM = await abrirRelatorio(nav, foto, "Tesouraria", "Movimentação do Turno", "Turnos com diferença");
@@ -1103,6 +1124,16 @@ async function lerCaixaLinx(nav, foto) {
     };
   }
  
+  // descontos e documentos do dia (calendário 00h–24h; o turno pode passar da meia-noite, então é aproximado)
+  if (resumoInicio) {
+    const r = resumoInicio[diaBR.slice(0, 5)];
+    out.extras = Object.assign(out.extras || {}, { resumoInicio, resumoDia: r || null });
+    if (r && out.movimento && out.movimento.descontos == null) {
+      out.movimento.descontos = r.descontos;
+      out.movimento.descontosFonte = "Resumo de vendas do Início (dia 00h–24h)";
+    }
+  } else out.avisos.push("Não achei o 'Resumo de vendas' na tela Início do Linx.");
+
   // 2) Relatórios → Tesouraria → Sangrias/Suprimentos (cada sangria, com hora e nº)
   try {
     const frS = await abrirRelatorio(nav, foto, "Tesouraria", "Sangrias/Suprimentos", "Apresentar formas de pagamento zeradas");
@@ -1212,7 +1243,11 @@ async function mapearRelatorios(nav, foto) {
   await foto("R1. Menu Relatórios aberto");
   await nav.salvarPaginas("r1-relatorios").catch(() => {});
   const depois = await textosDoMenu(nav);
-  const grupos = [...depois].filter((x) => !antes.has(x)).slice(0, 25);
+  const novos = [...depois].filter((x) => !antes.has(x)).slice(0, 25);
+  // o menu Relatórios tem: Auditoria, Comandas, Estoque, Financeiro, Fiscal, Raio-X, Tesouraria, Vendas.
+  // Abre os que interessam ao caixa (Raio-X só abre propaganda, fica de fora).
+  const grupos = ["Vendas", "Tesouraria", "Auditoria", "Comandas"];
+  res.novosNoMenu = novos;
   res.gruposEncontrados = grupos;
   const vistos = new Set(depois);
   let n = 1;
