@@ -120,6 +120,70 @@ async function main() {
       await page.goto(urlPag(p), { waitUntil: "domcontentloaded", timeout: 60000 });
     };
     await page.goto(urlPag(1), { waitUntil: "domcontentloaded", timeout: 60000 });
+    // O texto da tela (innerText) NÃO traz a coluna Status ("Entregue", "Cancelado: usuário"): o portal desenha isso
+    // como etiqueta. Aqui lê a situação direto da página, linha por linha: texto, conteúdo CSS (::before/::after),
+    // title/aria-label e, como último recurso, a cor da etiqueta (vermelha = cancelado, verde = entregue).
+    const lerStatus = async () =>
+      page
+        .evaluate(() => {
+          const reN = /\d{3}\s\d{3}\s\d{3}/g;
+          const reS = /(cancelad[^\n|]{0,40}|expirad\w*|desconsiderad\w*|n[ãa]o entregue|entregue|em rota[^\n|]{0,30}|aceito|pendente|em separa[çc][ãa]o[^\n|]{0,20})/i;
+          const cont = (el) => (el.textContent || "").replace(/\u00a0/g, " ").match(reN) || [];
+          const pseudo = (el) =>
+            ["::before", "::after"]
+              .map((p) => {
+                const c = getComputedStyle(el, p).content;
+                return c && c !== "none" && c !== "normal" ? c.replace(/^["']|["']$/g, "") : "";
+              })
+              .join(" ");
+          const cor = (rgb) => {
+            const m = (rgb || "").match(/\d+/g);
+            return m ? m.slice(0, 3).map(Number) : null;
+          };
+          const todos = [...document.querySelectorAll("body *")];
+          const linhas = todos.filter((el) => {
+            if (!el.children.length) return false;
+            const n = new Set(cont(el)).size;
+            if (n !== 1) return false;
+            const pai = el.parentElement;
+            return !pai || new Set(cont(pai)).size > 1;
+          });
+          const out = [];
+          let amostras = [];
+          for (const li of linhas) {
+            const num = cont(li)[0];
+            const partes = [li.textContent || ""];
+            const desc = [li, ...li.querySelectorAll("*")];
+            for (const d of desc) {
+              partes.push(pseudo(d), d.getAttribute("title") || "", d.getAttribute("aria-label") || "", d.getAttribute("alt") || "");
+            }
+            let st = "";
+            const m = partes.join(" \n ").match(reS);
+            if (m) st = m[1].trim();
+            let via = st ? "texto" : "";
+            if (!st) {
+              for (const d of desc) {
+                const r = d.getBoundingClientRect();
+                const cs = getComputedStyle(d);
+                const bg = cor(cs.backgroundColor);
+                const alfa = (cs.backgroundColor.match(/[\d.]+/g) || [])[3];
+                if (!bg || (alfa !== undefined && +alfa === 0)) continue;
+                if (r.width < 20 || r.width > 260 || r.height < 10 || r.height > 40) continue;
+                if (parseFloat(cs.borderRadius) < 6) continue;
+                const [R, G, B] = bg;
+                if (R > G + 25 && R > B + 25) { st = "Cancelado (lido pela cor)"; via = "cor"; break; }
+                if (G > R + 10 && G >= B) { st = "Entregue"; via = "cor"; break; }
+              }
+            }
+            out.push({ num: num.replace(/\s+/g, " "), st, via });
+            if (amostras.length < 3 || (/cancel/i.test(st) && amostras.length < 5)) amostras.push(li.outerHTML.slice(0, 2500));
+          }
+          return { out, amostras };
+        })
+        .catch(() => ({ out: [], amostras: [] }));
+    const statusPorPedido = new Map();
+    const amostrasHtml = [];
+
     let txt1 = await lerTexto();
     const tam = await maiorPagina();
     if (tam) txt1 = await lerTexto();
@@ -144,11 +208,21 @@ async function main() {
       const novos = nums.filter((n) => !vistos.has(n));
       if (!novos.length) break;
       novos.forEach((n) => vistos.add(n));
+      const ls = await lerStatus();
+      for (const x of ls.out) if (x.st && !statusPorPedido.has(x.num)) statusPorPedido.set(x.num, x.st);
+      if (p <= 3) amostrasHtml.push(...ls.amostras);
+      // põe a situação logo depois do nome do cliente (cada pedido), onde o site (parseColado) a espera
+      for (const [num, st] of statusPorPedido) {
+        const re = new RegExp("(" + num + "\\s*\\d{2}/\\d{2}/\\d{4}\\s*-\\s*\\d{2}:\\d{2}\\s*)([^\\n]+)");
+        txt = txt.replace(re, (_, a, cli) => a + cli + "\n" + st);
+      }
       textos.push(txt);
     }
     fs.writeFileSync(`${DIAG}/historico.txt`, textos.join("\n\n"));
     const texto = textos.join("\n\n");
-    const cancelados = (texto.match(/cancelad/gi) || []).length;
+    const cancelados = [...statusPorPedido.values()].filter((v) => /cancelad|expirad/i.test(v)).length;
+    const semStatus = vistos.size - statusPorPedido.size;
+    fs.writeFileSync(`${DIAG}/status-lido.json`, JSON.stringify({ lidos: statusPorPedido.size, vistos: vistos.size, semStatus, cancelados, porPedido: Object.fromEntries(statusPorPedido), amostrasHtml }, null, 1));
  
     // 3) manda para o site
     let resumo;
@@ -163,7 +237,7 @@ async function main() {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
-      resumo = `🛵 *Robô do Zé · turno de ${br(dia)}*\nLi ${vistos.size} pedidos no portal${cancelados ? ` (${cancelados} cancelado(s))` : ""}.${vistos.size % 30 === 0 || vistos.size % 100 === 0 ? `\n⚠️ ${vistos.size} é um número "redondo": confira se não faltou página (compare com o total do portal).` : ""}\n✅ Estão esperando no site: ao abrir a conferência, confira e clique em *Importar*.`;
+      resumo = `🛵 *Robô do Zé · turno de ${br(dia)}*\nLi ${vistos.size} pedidos no portal${cancelados ? ` (${cancelados} cancelado(s) ou expirado(s), fora da conta)` : ""}.${semStatus > 0 ? `\n⚠️ Não consegui ler a situação de ${semStatus} pedido(s): confira no site.` : ""}${vistos.size % 30 === 0 || vistos.size % 100 === 0 ? `\n⚠️ ${vistos.size} é um número "redondo": confira se não faltou página (compare com o total do portal).` : ""}\n✅ Estão esperando no site: ao abrir a conferência, confira e clique em *Importar*.`;
     }
     console.log(resumo);
     await enviarWhatsApp(resumo);
