@@ -1,5 +1,5 @@
 name: Robô do caixa - Linx e Zé para o site
- 
+
 on:
   schedule:
     # todo dia às 06:45 de Brasília: lê no Linx o turno do dia anterior e manda para o site da conferência
@@ -7,37 +7,43 @@ on:
   workflow_dispatch:
     inputs:
       dia:
-        description: "Dia do turno (AAAA-MM-DD). Vazio = ontem"
+        description: "Dia do turno (AAAA-MM-DD). Vazio = ontem. O botão 'Puxar do Linx' do site preenche isto sozinho."
         required: false
         default: ""
- 
+      modo:
+        description: "caixa = lê o Linx e o Zé e manda para o site · mapear_caixa = só lista os relatórios do Linx (teste, não envia nada)"
+        required: false
+        default: caixa
+        type: choice
+        options: [caixa, mapear_caixa]
+
 permissions:
   contents: read
- 
+
 concurrency:
   # mesmo grupo do robô de notas: nunca entram os dois no Linx ao mesmo tempo
   group: robo-notas-fotos
   cancel-in-progress: false
- 
+
 jobs:
   caixa:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
- 
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
- 
+
       - name: Instalar o navegador
         run: |
           npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
- 
+
       - name: Ler o Linx e mandar para o site
         env:
-          MODO: caixa
+          MODO: ${{ github.event.inputs.modo || 'caixa' }}
           DIA_CAIXA: ${{ github.event.inputs.dia }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
@@ -47,16 +53,18 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
         run: |
+          # pelo botão do site o turno pode ainda não estar fechado no Linx: mais espera entre as tentativas não ajuda,
+          # então são 3 tentativas com 60 s entre elas
           for t in 1 2 3; do
             export TENTATIVA=$t TENTATIVAS=3
             if node robo.mjs; then exit 0; fi
             echo "Tentativa $t de 3 falhou."
-            if [ $t -lt 3 ]; then sleep 90; fi
+            if [ $t -lt 3 ]; then sleep 60; fi
           done
           exit 1
- 
+
       - name: Ler os pedidos do Zé e mandar para o site
-        if: always()
+        if: always() && (github.event.inputs.modo || 'caixa') == 'caixa'
         env:
           DIA_CAIXA: ${{ github.event.inputs.dia }}
           SITE_URL: ${{ vars.SITE_URL }}
@@ -67,7 +75,7 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
         run: node robo_ze.mjs
- 
+
       - name: Guardar os prints do Linx e do Zé
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,4 +86,3 @@ jobs:
             diagnostico-ze/
           retention-days: 7
           if-no-files-found: ignore
- 
