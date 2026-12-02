@@ -120,69 +120,45 @@ async function main() {
       await page.goto(urlPag(p), { waitUntil: "domcontentloaded", timeout: 60000 });
     };
     await page.goto(urlPag(1), { waitUntil: "domcontentloaded", timeout: 60000 });
-    // O texto da tela (innerText) NÃO traz a coluna Status ("Entregue", "Cancelado: usuário"): o portal desenha isso
-    // como etiqueta. Aqui lê a situação direto da página, linha por linha: texto, conteúdo CSS (::before/::after),
-    // title/aria-label e, como último recurso, a cor da etiqueta (vermelha = cancelado, verde = entregue).
+    // O texto da tela (innerText) NÃO traz a coluna Status: o portal desenha a etiqueta num componente próprio
+    // (<hexa-v2-badge-status id="status-NNNNNNNNN">), cujo texto fica dentro de um "shadow root" e cuja cor vem do
+    // atributo data-status ("success" = entregue). Aqui lê o texto da etiqueta (inclusive do shadow root) e,
+    // se não houver texto, traduz o data-status.
     const lerStatus = async () =>
       page
         .evaluate(() => {
-          const reN = /\d{3}\s\d{3}\s\d{3}/g;
-          const reS = /(cancelad[^\n|]{0,40}|expirad\w*|desconsiderad\w*|n[ãa]o entregue|entregue|em rota[^\n|]{0,30}|aceito|pendente|em separa[çc][ãa]o[^\n|]{0,20})/i;
-          const cont = (el) => (el.textContent || "").replace(/\u00a0/g, " ").match(reN) || [];
-          const pseudo = (el) =>
-            ["::before", "::after"]
-              .map((p) => {
-                const c = getComputedStyle(el, p).content;
-                return c && c !== "none" && c !== "normal" ? c.replace(/^["']|["']$/g, "") : "";
-              })
-              .join(" ");
-          const cor = (rgb) => {
-            const m = (rgb || "").match(/\d+/g);
-            return m ? m.slice(0, 3).map(Number) : null;
+          const textoDeep = (el) => {
+            let t = "";
+            const raiz = el.shadowRoot || null;
+            if (raiz) t += " " + (raiz.textContent || "");
+            t += " " + (el.textContent || "");
+            for (const f of el.querySelectorAll("*")) if (f.shadowRoot) t += " " + (f.shadowRoot.textContent || "");
+            return t.replace(/\s+/g, " ").trim();
           };
-          const todos = [...document.querySelectorAll("body *")];
-          const linhas = todos.filter((el) => {
-            if (!el.children.length) return false;
-            const n = new Set(cont(el)).size;
-            if (n !== 1) return false;
-            const pai = el.parentElement;
-            return !pai || new Set(cont(pai)).size > 1;
-          });
           const out = [];
-          let amostras = [];
-          for (const li of linhas) {
-            const num = cont(li)[0];
-            const partes = [li.textContent || ""];
-            const desc = [li, ...li.querySelectorAll("*")];
-            for (const d of desc) {
-              partes.push(pseudo(d), d.getAttribute("title") || "", d.getAttribute("aria-label") || "", d.getAttribute("alt") || "");
-            }
-            let st = "";
-            const m = partes.join(" \n ").match(reS);
-            if (m) st = m[1].trim();
-            let via = st ? "texto" : "";
+          const amostras = [];
+          for (const b of document.querySelectorAll('[id^="status-"]')) {
+            const dig = b.id.replace(/\D/g, "");
+            if (dig.length !== 9) continue;
+            const num = dig.replace(/(\d{3})(\d{3})(\d{3})/, "$1 $2 $3");
+            const ico = b.querySelector("[data-status],[status]");
+            const ds = ((ico && (ico.getAttribute("data-status") || ico.getAttribute("status"))) || b.getAttribute("data-status") || "").toLowerCase();
+            let st = textoDeep(b);
+            let via = "texto";
             if (!st) {
-              for (const d of desc) {
-                const r = d.getBoundingClientRect();
-                const cs = getComputedStyle(d);
-                const bg = cor(cs.backgroundColor);
-                const alfa = (cs.backgroundColor.match(/[\d.]+/g) || [])[3];
-                if (!bg || (alfa !== undefined && +alfa === 0)) continue;
-                if (r.width < 20 || r.width > 260 || r.height < 10 || r.height > 40) continue;
-                if (parseFloat(cs.borderRadius) < 6) continue;
-                const [R, G, B] = bg;
-                if (R > G + 25 && R > B + 25) { st = "Cancelado (lido pela cor)"; via = "cor"; break; }
-                if (G > R + 10 && G >= B) { st = "Entregue"; via = "cor"; break; }
-              }
+              via = "cor";
+              if (ds === "success") st = "Entregue";
+              else if (ds) st = /error|danger|critical|negative|fail/.test(ds) ? "Cancelado (situação: " + ds + ")" : "Situação: " + ds;
             }
-            out.push({ num: num.replace(/\s+/g, " "), st, via });
-            if (amostras.length < 3 || (/cancel/i.test(st) && amostras.length < 5)) amostras.push(li.outerHTML.slice(0, 2500));
+            out.push({ num, st, via, ds });
+            if (amostras.length < 4 && ds !== "success") amostras.push(b.closest("hexa-v2-custom-table-row")?.outerHTML.slice(0, 2500) || b.outerHTML);
           }
           return { out, amostras };
         })
         .catch(() => ({ out: [], amostras: [] }));
     const statusPorPedido = new Map();
     const amostrasHtml = [];
+    const contaDs = {};
 
     let txt1 = await lerTexto();
     const tam = await maiorPagina();
@@ -210,7 +186,8 @@ async function main() {
       novos.forEach((n) => vistos.add(n));
       const ls = await lerStatus();
       for (const x of ls.out) if (x.st && !statusPorPedido.has(x.num)) statusPorPedido.set(x.num, x.st);
-      if (p <= 3) amostrasHtml.push(...ls.amostras);
+      if (p <= 40) amostrasHtml.push(...ls.amostras.slice(0, 2));
+      for (const x of ls.out) contaDs[x.ds || "?"] = (contaDs[x.ds || "?"] || 0) + 1;
       // põe a situação logo depois do nome do cliente (cada pedido), onde o site (parseColado) a espera
       for (const [num, st] of statusPorPedido) {
         const re = new RegExp("(" + num + "\\s*\\d{2}/\\d{2}/\\d{4}\\s*-\\s*\\d{2}:\\d{2}\\s*)([^\\n]+)");
@@ -222,7 +199,7 @@ async function main() {
     const texto = textos.join("\n\n");
     const cancelados = [...statusPorPedido.values()].filter((v) => /cancelad|expirad/i.test(v)).length;
     const semStatus = vistos.size - statusPorPedido.size;
-    fs.writeFileSync(`${DIAG}/status-lido.json`, JSON.stringify({ lidos: statusPorPedido.size, vistos: vistos.size, semStatus, cancelados, porPedido: Object.fromEntries(statusPorPedido), amostrasHtml }, null, 1));
+    fs.writeFileSync(`${DIAG}/status-lido.json`, JSON.stringify({ contaDs, lidos: statusPorPedido.size, vistos: vistos.size, semStatus, cancelados, porPedido: Object.fromEntries(statusPorPedido), amostrasHtml }, null, 1));
  
     // 3) manda para o site
     let resumo;
