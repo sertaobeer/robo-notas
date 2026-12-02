@@ -78,7 +78,9 @@ async function main() {
     const urlPag = (p) => `${BASE}/history?period=${periodo}&page=${p}&pageSize=100`;
     // o portal às vezes escreve o número do pedido com espaço "especial" (não-quebrável): troca por espaço comum
     const limpa = (t) => String(t || "").replace(/[\u00a0\u202f\u2007\u2009\u200b]/g, " ");
-    const REGEX_PEDIDO = /\b(\d{3} \d{3} \d{3})\b/g;
+    // o texto da página vem com as linhas coladas ("Valor146 347 280", "R$ 44,85891 429 985"): por isso não dá para usar \b.
+    // O número do pedido é o que vem logo antes da data e hora ("22/11/2026 - 01:12")
+    const REGEX_PEDIDO = /(\d{3} \d{3} \d{3})(?=\s*\d{2}\/\d{2}\/\d{4}\s*-\s*\d{2}:\d{2})/g;
     const lerTexto = async () => {
       let txt = "";
       for (let i = 0; i < 30; i++) {
