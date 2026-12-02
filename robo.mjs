@@ -1278,11 +1278,24 @@ async function mapearRelatorios(nav, foto) {
   ];
   for (const [g, nome] of alvos) {
     try {
+      // o menu pode já estar aberto (clicar de novo em "Relatórios" ou no grupo fecharia): só clica no que não está à vista
       await abrirMenu(nav, "Relatórios", true);
-      await clicarTexto(nav, "Relatórios");
-      await esperar(900);
-      await clicarTexto(nav, g);
-      await esperar(900);
+      const nomeVisivel = async () => {
+        for (const fr of nav.page.frames()) {
+          const loc = fr.getByText(nome, { exact: false });
+          const n = await loc.count().catch(() => 0);
+          for (let k = 0; k < n; k++) if (await loc.nth(k).isVisible().catch(() => false)) return true;
+        }
+        return false;
+      };
+      if (!(await nomeVisivel())) {
+        if (!(await clicarReal(nav, g, true))) {
+          await clicarTexto(nav, "Relatórios", { tentativas: 4 });
+          await esperar(900);
+          await clicarTexto(nav, g, { tentativas: 6 });
+        }
+        await esperar(900);
+      }
       if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false, tentativas: 6 });
       await esperar(5000);
       await fecharAvisos(nav).catch(() => {});
