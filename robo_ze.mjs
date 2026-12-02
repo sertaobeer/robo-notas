@@ -32,6 +32,17 @@ async function enviarWhatsApp(texto) {
   }).catch((e) => console.error("WhatsApp:", e.message));
 }
  
+// avisa o site como foi esta etapa (a tela do botão "Puxar do Linx" acompanha por aqui)
+async function enviarStatus(ok, mensagem) {
+  const url = (env.SITE_URL || "").replace(/\/+$/, "");
+  if (!url || !env.ROBO_TOKEN) return;
+  await fetch(url + "/api/robo/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+    body: JSON.stringify({ dia: diaDoTurno(), etapa: "ze", ok, mensagem }),
+  }).catch((e) => console.error("status:", e.message));
+}
+
 async function main() {
   if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO e ZE_SENHA no GitHub");
   const dia = diaDoTurno();
@@ -104,11 +115,13 @@ async function main() {
     }
     console.log(resumo);
     await enviarWhatsApp(resumo);
+    await enviarStatus(true, vistos.size ? `${vistos.size} pedidos` : "nenhum pedido no portal");
   } catch (e) {
     await foto("erro");
     const t = `🛵 *Robô do Zé*\n❌ ${String(e.message || e).slice(0, 300)}`;
     console.error(t);
     await enviarWhatsApp(t);
+    await enviarStatus(false, String(e.message || e).slice(0, 250));
     process.exitCode = 1;
   } finally {
     await browser.close();
