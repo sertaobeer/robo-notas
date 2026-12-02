@@ -75,20 +75,70 @@ async function main() {
  
     // 2) histórico do turno, página por página
     const periodo = encodeURIComponent(`${dia}--06-00,${fim}--05-59`);
-    const vistos = new Set();
-    const textos = [];
-    for (let p = 1; p <= 25; p++) {
-      await page.goto(`${BASE}/history?period=${periodo}&page=${p}&pageSize=100`, { waitUntil: "domcontentloaded", timeout: 60000 });
+    const urlPag = (p) => `${BASE}/history?period=${periodo}&page=${p}&pageSize=100`;
+    // o portal às vezes escreve o número do pedido com espaço "especial" (não-quebrável): troca por espaço comum
+    const limpa = (t) => String(t || "").replace(/[\u00a0\u202f\u2007\u2009\u200b]/g, " ");
+    const REGEX_PEDIDO = /\b(\d{3} \d{3} \d{3})\b/g;
+    const lerTexto = async () => {
       let txt = "";
       for (let i = 0; i < 30; i++) {
         await esperar(1000);
-        txt = await page.locator("body").innerText().catch(() => "");
+        txt = limpa(await page.locator("body").innerText().catch(() => ""));
         if (/\d{3} \d{3} \d{3}/.test(txt) || /nenhum pedido|n[ãa]o encontr|sem pedidos/i.test(txt)) break;
       }
       await esperar(1500);
-      txt = await page.locator("body").innerText().catch(() => txt);
+      return limpa(await page.locator("body").innerText().catch(() => txt));
+    };
+    // a tela só mostra 30 por página (o pageSize da URL é ignorado): tenta escolher o maior valor em "Itens por página"
+    const maiorPagina = async () => {
+      try {
+        const caixa = page.getByText(/Itens por p[áa]gina/i).first();
+        if (!(await caixa.count())) return null;
+        await caixa.click({ timeout: 3000 });
+        await esperar(700);
+        const ops = (await page.locator("[role=option], [role=menuitem], li").allInnerTexts().catch(() => [])).map((t) => t.trim()).filter((t) => /^\d{2,3}$/.test(t)).map(Number);
+        const maior = ops.length ? Math.max(...ops) : 0;
+        if (maior > 30) {
+          await page.getByText(String(maior), { exact: true }).first().click({ timeout: 3000 });
+          await esperar(3000);
+          return maior;
+        }
+        await page.keyboard.press("Escape").catch(() => {});
+      } catch (_) {}
+      return null;
+    };
+    // vai para a página p: clica na seta ao lado do número da página atual; se não achar, tenta pela URL
+    const irParaPagina = async (p) => {
+      const seta = page.locator(`xpath=//button[normalize-space(.)='${p - 1}']/following-sibling::button[1]`).first();
+      if ((await seta.count().catch(() => 0)) && (await seta.isEnabled().catch(() => false))) {
+        await seta.click({ timeout: 4000 }).catch(() => {});
+        await esperar(2500);
+        return;
+      }
+      await page.goto(urlPag(p), { waitUntil: "domcontentloaded", timeout: 60000 });
+    };
+    await page.goto(urlPag(1), { waitUntil: "domcontentloaded", timeout: 60000 });
+    let txt1 = await lerTexto();
+    const tam = await maiorPagina();
+    if (tam) txt1 = await lerTexto();
+    console.log(`Itens por página: ${tam || "30 (não consegui mudar)"}`);
+    const vistos = new Set();
+    const textos = [];
+    for (let p = 1; p <= 40; p++) {
+      let txt;
+      if (p === 1) txt = txt1;
+      else {
+        await irParaPagina(p);
+        txt = await lerTexto();
+      }
       await foto(`historico-p${p}`);
-      const nums = [...txt.matchAll(/\b(\d{3} \d{3} \d{3})\b/g)].map((m) => m[1]);
+      if (p === 1) {
+        // diagnóstico: guarda o texto cru da tela e o código dos caracteres do 1º pedido, para conferir a leitura
+        fs.writeFileSync(`${DIAG}/historico-bruto-p1.txt`, txt.slice(0, 6000));
+        const m = (await page.locator("body").innerText().catch(() => "")).match(/\d{3}.{1,3}\d{3}.{1,3}\d{3}/);
+        if (m) fs.writeFileSync(`${DIAG}/primeiro-pedido-codigos.txt`, JSON.stringify([...m[0]].map((c) => c.charCodeAt(0).toString(16))));
+      }
+      const nums = [...txt.matchAll(REGEX_PEDIDO)].map((m) => m[1]);
       const novos = nums.filter((n) => !vistos.has(n));
       if (!novos.length) break;
       novos.forEach((n) => vistos.add(n));
@@ -111,7 +161,7 @@ async function main() {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
-      resumo = `🛵 *Robô do Zé · turno de ${br(dia)}*\nLi ${vistos.size} pedidos no portal${cancelados ? ` (${cancelados} cancelado(s))` : ""}.\n✅ Estão esperando no site: ao abrir a conferência, confira e clique em *Importar*.`;
+      resumo = `🛵 *Robô do Zé · turno de ${br(dia)}*\nLi ${vistos.size} pedidos no portal${cancelados ? ` (${cancelados} cancelado(s))` : ""}.${vistos.size % 30 === 0 || vistos.size % 100 === 0 ? `\n⚠️ ${vistos.size} é um número "redondo": confira se não faltou página (compare com o total do portal).` : ""}\n✅ Estão esperando no site: ao abrir a conferência, confira e clique em *Importar*.`;
     }
     console.log(resumo);
     await enviarWhatsApp(resumo);
