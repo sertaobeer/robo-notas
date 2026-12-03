@@ -1116,6 +1116,11 @@ async function lerCaixaLinx(nav, foto) {
       return { nome: vistosNome[c] > 1 ? `${c} (${vistosNome[c]})` : c, valor: linha[i] };
     });
     const colDesc = pares.find(([c]) => /^descontos?$/i.test(c));
+    // conferências de bom senso: melhor avisar (ou recusar) do que mandar número errado para o caixa
+    if (recebido == null) throw new Error(`li a linha de ${diaBR} no Linx, mas sem o valor "Recebido" (o relatório mudou de formato?)`);
+    if (!formas.din && !formas.deb && !formas.cre && !formas.pix && !(ze && ze[1])) out.avisos.push("O Linx mostrou o turno sem nenhuma forma de pagamento: confira se o caixa foi fechado.");
+    const semSaida = anal && ci && anal.dados ? anal.dados.filter((r) => r[ci.op] && !String(r[ci.sa] || "").trim()) : [];
+    if (semSaida.length) out.avisos.push(`⚠️ O turno ainda está ABERTO no Linx (${semSaida.map((r) => r[ci.op]).join(", ")} sem hora de saída): os números podem estar incompletos. Feche o caixa no Linx e aperte o botão de novo.`);
     out.extras = { analitico: anal && anal.cab ? { cab: anal.cab, dados: (anal.dados || []).slice(0, 20) } : null };
     out.movimento = {
       colunas, descontos: colDesc && colDesc[1] != null ? colDesc[1] : null,
@@ -1196,17 +1201,33 @@ async function lerCaixaLinx(nav, foto) {
   }
   return out;
 }
+// POST em JSON com tempo limite e novas tentativas (o site ou a rede podem falhar por alguns segundos).
+// Erros 4xx (token errado, dado inválido) não adianta repetir; erros 5xx, 429 e de rede são repetidos.
+async function postarJson(url, corpo, cabecalhos = {}, tentativas = 4) {
+  let ultimo = null;
+  for (let t = 1; t <= tentativas; t++) {
+    let definitivo = false;
+    try {
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 30000);
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...cabecalhos }, body: JSON.stringify(corpo), signal: ctl.signal }).finally(() => clearTimeout(tm));
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return j;
+      ultimo = new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
+      definitivo = r.status < 500 && r.status !== 429;
+    } catch (e) {
+      ultimo = e;
+    }
+    if (definitivo) throw ultimo;
+    if (t < tentativas) await esperar(3000 * t);
+  }
+  throw ultimo || new Error("falha ao falar com o site");
+}
+
 async function enviarCaixaAoSite(dados) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL e/ou ROBO_TOKEN nos segredos do GitHub");
-  const r = await fetch(url + "/api/robo/linx", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-    body: JSON.stringify(dados),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
-  return j;
+  return postarJson(url + "/api/robo/linx", dados, { "x-robo-token": env.ROBO_TOKEN });
 }
  
 // avisa o site como foi cada etapa do robô (a tela do botão "Puxar do Linx" acompanha por aqui)
@@ -1214,11 +1235,7 @@ async function enviarStatusSite(etapa, ok, mensagem) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) return;
   const dia = diaDoCaixa();
-  await fetch(url + "/api/robo/status", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-    body: JSON.stringify({ dia, etapa, ok, mensagem }),
-  }).catch((e) => console.error("status:", e.message));
+  await postarJson(url + "/api/robo/status", { dia, etapa, ok, mensagem }, { "x-robo-token": env.ROBO_TOKEN }, 3).catch((e) => console.error("status:", e.message));
 }
 
 // MAPEAMENTO (só leitura) dos relatórios do Linx: abre o menu Relatórios, anota cada grupo e cada relatório que existe
