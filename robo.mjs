@@ -1073,7 +1073,9 @@ async function lerCaixaLinx(nav, foto) {
       resumoInicio = await lerResumoInicio(nav).catch(() => null);
     }
   }
-  if (!resumoInicio) await nav.salvarPaginas("caixa-inicio").catch(() => {});
+  // guarda sempre a tela do Início (dá, de uma só vez, o que o robô enxergou ao entrar no Linx)
+  await nav.salvarPaginas("caixa-inicio").catch(() => {});
+  await foto("C0. Início do Linx", resumoInicio ? JSON.stringify(resumoInicio).slice(0, 1500) : "resumo de vendas NÃO encontrado").catch(() => {});
  
   // 1) Relatórios → Tesouraria → Movimentação do Turno (o fechamento do turno, por forma de pagamento)
   const frM = await abrirRelatorio(nav, foto, "Tesouraria", "Movimentação do Turno", "Turnos com diferença");
