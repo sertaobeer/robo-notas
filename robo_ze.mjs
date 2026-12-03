@@ -32,15 +32,34 @@ async function enviarWhatsApp(texto) {
   }).catch((e) => console.error("WhatsApp:", e.message));
 }
  
+// POST em JSON com tempo limite e novas tentativas (erros 4xx, menos 429, não são repetidos)
+async function postarJson(url, corpo, cabecalhos = {}, tentativas = 4) {
+  let ultimo = null;
+  for (let t = 1; t <= tentativas; t++) {
+    let definitivo = false;
+    try {
+      const ctl = new AbortController();
+      const tm = setTimeout(() => ctl.abort(), 60000);
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...cabecalhos }, body: JSON.stringify(corpo), signal: ctl.signal }).finally(() => clearTimeout(tm));
+      const j = await r.json().catch(() => ({}));
+      if (r.ok) return j;
+      ultimo = new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
+      definitivo = r.status < 500 && r.status !== 429;
+    } catch (e) {
+      ultimo = e;
+    }
+    if (definitivo) throw ultimo;
+    if (t < tentativas) await esperar(3000 * t);
+  }
+  throw ultimo || new Error("falha ao falar com o site");
+}
+const ultimaTentativa = () => !env.TENTATIVA || env.TENTATIVA === env.TENTATIVAS;
+
 // avisa o site como foi esta etapa (a tela do botão "Puxar do Linx" acompanha por aqui)
 async function enviarStatus(ok, mensagem) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) return;
-  await fetch(url + "/api/robo/status", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-    body: JSON.stringify({ dia: diaDoTurno(), etapa: "ze", ok, mensagem }),
-  }).catch((e) => console.error("status:", e.message));
+  await postarJson(url + "/api/robo/status", { dia: diaDoTurno(), etapa: "ze", ok, mensagem }, { "x-robo-token": env.ROBO_TOKEN }, 3).catch((e) => console.error("status:", e.message));
 }
 
 async function main() {
@@ -207,13 +226,7 @@ async function main() {
     else {
       const url = (env.SITE_URL || "").replace(/\/+$/, "");
       if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL e/ou ROBO_TOKEN");
-      const r = await fetch(url + "/api/robo/ze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-        body: JSON.stringify({ dia, texto, pedidos: vistos.size }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
+      await postarJson(url + "/api/robo/ze", { dia, texto, pedidos: vistos.size }, { "x-robo-token": env.ROBO_TOKEN });
       resumo = `🛵 *Robô do Zé · turno de ${br(dia)}*\nLi ${vistos.size} pedidos no portal${cancelados ? ` (${cancelados} cancelado(s) ou expirado(s), fora da conta)` : ""}.${semStatus > 0 ? `\n⚠️ Não consegui ler a situação de ${semStatus} pedido(s): confira no site.` : ""}${vistos.size % 30 === 0 || vistos.size % 100 === 0 ? `\n⚠️ ${vistos.size} é um número "redondo": confira se não faltou página (compare com o total do portal).` : ""}\n✅ Estão esperando no site: ao abrir a conferência, confira e clique em *Importar*.`;
     }
     console.log(resumo);
@@ -223,8 +236,11 @@ async function main() {
     await foto("erro");
     const t = `🛵 *Robô do Zé*\n❌ ${String(e.message || e).slice(0, 300)}`;
     console.error(t);
-    await enviarWhatsApp(t);
-    await enviarStatus(false, String(e.message || e).slice(0, 250));
+    // só na última tentativa: avisar a cada tentativa confundiria a tela do botão e o WhatsApp
+    if (ultimaTentativa()) {
+      await enviarWhatsApp(t);
+      await enviarStatus(false, String(e.message || e).slice(0, 250));
+    }
     process.exitCode = 1;
   } finally {
     await browser.close();
