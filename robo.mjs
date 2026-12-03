@@ -1061,7 +1061,19 @@ async function lerCaixaLinx(nav, foto) {
   const amanhaISO = amanha.toISOString().slice(0, 10);
   const out = { dia, avisos: [] };
   // o resumo do Início só aparece antes de abrir os relatórios
-  const resumoInicio = await lerResumoInicio(nav).catch(() => null);
+  // (o painel Início carrega depois do login, em outra janela: espera até ~20 s e, se preciso, clica em "Início")
+  let resumoInicio = null;
+  for (let i = 0; i < 20 && !resumoInicio; i++) {
+    resumoInicio = await lerResumoInicio(nav).catch(() => null);
+    if (!resumoInicio) await esperar(1000);
+  }
+  if (!resumoInicio && (await clicarReal(nav, "Início", true).catch(() => false))) {
+    for (let i = 0; i < 15 && !resumoInicio; i++) {
+      await esperar(1000);
+      resumoInicio = await lerResumoInicio(nav).catch(() => null);
+    }
+  }
+  if (!resumoInicio) await nav.salvarPaginas("caixa-inicio").catch(() => {});
  
   // 1) Relatórios → Tesouraria → Movimentação do Turno (o fechamento do turno, por forma de pagamento)
   const frM = await abrirRelatorio(nav, foto, "Tesouraria", "Movimentação do Turno", "Turnos com diferença");
