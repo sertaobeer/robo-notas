@@ -1061,21 +1061,7 @@ async function lerCaixaLinx(nav, foto) {
   const amanhaISO = amanha.toISOString().slice(0, 10);
   const out = { dia, avisos: [] };
   // o resumo do Início só aparece antes de abrir os relatórios
-  // (o painel Início carrega depois do login, em outra janela: espera até ~20 s e, se preciso, clica em "Início")
-  let resumoInicio = null;
-  for (let i = 0; i < 20 && !resumoInicio; i++) {
-    resumoInicio = await lerResumoInicio(nav).catch(() => null);
-    if (!resumoInicio) await esperar(1000);
-  }
-  if (!resumoInicio && (await clicarReal(nav, "Início", true).catch(() => false))) {
-    for (let i = 0; i < 15 && !resumoInicio; i++) {
-      await esperar(1000);
-      resumoInicio = await lerResumoInicio(nav).catch(() => null);
-    }
-  }
-  // guarda sempre a tela do Início (dá, de uma só vez, o que o robô enxergou ao entrar no Linx)
-  await nav.salvarPaginas("caixa-inicio").catch(() => {});
-  await foto("C0. Início do Linx", resumoInicio ? JSON.stringify(resumoInicio).slice(0, 1500) : "resumo de vendas NÃO encontrado").catch(() => {});
+  const resumoInicio = await lerResumoInicio(nav).catch(() => null);
  
   // 1) Relatórios → Tesouraria → Movimentação do Turno (o fechamento do turno, por forma de pagamento)
   const frM = await abrirRelatorio(nav, foto, "Tesouraria", "Movimentação do Turno", "Turnos com diferença");
@@ -1130,11 +1116,6 @@ async function lerCaixaLinx(nav, foto) {
       return { nome: vistosNome[c] > 1 ? `${c} (${vistosNome[c]})` : c, valor: linha[i] };
     });
     const colDesc = pares.find(([c]) => /^descontos?$/i.test(c));
-    // conferências de bom senso: melhor avisar (ou recusar) do que mandar número errado para o caixa
-    if (recebido == null) throw new Error(`li a linha de ${diaBR} no Linx, mas sem o valor "Recebido" (o relatório mudou de formato?)`);
-    if (!formas.din && !formas.deb && !formas.cre && !formas.pix && !(ze && ze[1])) out.avisos.push("O Linx mostrou o turno sem nenhuma forma de pagamento: confira se o caixa foi fechado.");
-    const semSaida = anal && ci && anal.dados ? anal.dados.filter((r) => r[ci.op] && !String(r[ci.sa] || "").trim()) : [];
-    if (semSaida.length) out.avisos.push(`⚠️ O turno ainda está ABERTO no Linx (${semSaida.map((r) => r[ci.op]).join(", ")} sem hora de saída): os números podem estar incompletos. Feche o caixa no Linx e aperte o botão de novo.`);
     out.extras = { analitico: anal && anal.cab ? { cab: anal.cab, dados: (anal.dados || []).slice(0, 20) } : null };
     out.movimento = {
       colunas, descontos: colDesc && colDesc[1] != null ? colDesc[1] : null,
@@ -1215,33 +1196,17 @@ async function lerCaixaLinx(nav, foto) {
   }
   return out;
 }
-// POST em JSON com tempo limite e novas tentativas (o site ou a rede podem falhar por alguns segundos).
-// Erros 4xx (token errado, dado inválido) não adianta repetir; erros 5xx, 429 e de rede são repetidos.
-async function postarJson(url, corpo, cabecalhos = {}, tentativas = 4) {
-  let ultimo = null;
-  for (let t = 1; t <= tentativas; t++) {
-    let definitivo = false;
-    try {
-      const ctl = new AbortController();
-      const tm = setTimeout(() => ctl.abort(), 30000);
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...cabecalhos }, body: JSON.stringify(corpo), signal: ctl.signal }).finally(() => clearTimeout(tm));
-      const j = await r.json().catch(() => ({}));
-      if (r.ok) return j;
-      ultimo = new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
-      definitivo = r.status < 500 && r.status !== 429;
-    } catch (e) {
-      ultimo = e;
-    }
-    if (definitivo) throw ultimo;
-    if (t < tentativas) await esperar(3000 * t);
-  }
-  throw ultimo || new Error("falha ao falar com o site");
-}
-
 async function enviarCaixaAoSite(dados) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL e/ou ROBO_TOKEN nos segredos do GitHub");
-  return postarJson(url + "/api/robo/linx", dados, { "x-robo-token": env.ROBO_TOKEN });
+  const r = await fetch(url + "/api/robo/linx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+    body: JSON.stringify(dados),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`o site respondeu ${r.status}: ${j.erro || ""}`);
+  return j;
 }
  
 // avisa o site como foi cada etapa do robô (a tela do botão "Puxar do Linx" acompanha por aqui)
@@ -1249,7 +1214,11 @@ async function enviarStatusSite(etapa, ok, mensagem) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) return;
   const dia = diaDoCaixa();
-  await postarJson(url + "/api/robo/status", { dia, etapa, ok, mensagem }, { "x-robo-token": env.ROBO_TOKEN }, 3).catch((e) => console.error("status:", e.message));
+  await fetch(url + "/api/robo/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+    body: JSON.stringify({ dia, etapa, ok, mensagem }),
+  }).catch((e) => console.error("status:", e.message));
 }
 
 // MAPEAMENTO (só leitura) dos relatórios do Linx: abre o menu Relatórios, anota cada grupo e cada relatório que existe
@@ -1574,8 +1543,20 @@ export async function lerManifestacao() {
         const naFoto = new Set([...fila, ...(auto.esperando || [])].map((x) => String(parseInt(x.numero, 10))));
         auto.semFoto = pend.filter((p) => !naFoto.has(p.numero));
         const nums = new Set(pend.map((p) => p.numero));
-        auto.jaLancadas = fila.filter((x) => !nums.has(String(parseInt(x.numero, 10))) && !x.xml).length;
-        fila = fila.filter((x) => nums.has(String(parseInt(x.numero, 10))) || x.xml);
+        // nota que não aparece em "NF-e importar" pode só estar atrasada pra manifestar: confere de
+        // verdade se já foi lançada antes de descartar da fila (antes assumia "já lançada" sem checar,
+        // e sumia com notas pendentes de verdade sempre que a tela demorava a mostrar a nota)
+        auto.jaLancadas = 0;
+        const filaChecada = [];
+        for (const x of fila) {
+          const numX = String(parseInt(x.numero, 10));
+          if (nums.has(numX) || x.xml) { filaChecada.push(x); continue; }
+          const ja = await lerLancadas(nav, foto, x.numero).catch(() => null);
+          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === numX);
+          if (achou) { auto.jaLancadas++; continue; }
+          filaChecada.push(x); // não achou em "NF-e importar" nem lançada: mantém na fila
+        }
+        fila = filaChecada;
       } else fila = [];
       // notas com foto que estão na Manifestação, mas fora da fila do Linx: já lançadas, ou o Linx só tem o resumo
       auto.conferidas = 0;
