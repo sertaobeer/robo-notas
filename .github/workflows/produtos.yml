@@ -1,0 +1,41 @@
+name: Robô dos produtos - Zé e iFood (só lê)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robo-produtos
+  cancel-in-progress: false
+
+jobs:
+  produtos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.49.1-ubuntu-24.04
+      - name: Instalar o navegador
+        run: |
+          npm install --no-save playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Ler os produtos
+        env:
+          ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
+          ZE_SENHA: ${{ secrets.ZE_SENHA }}
+          IFOOD_SESSAO: ${{ secrets.IFOOD_SESSAO }}
+        run: node robo_produtos.mjs
+      - name: Guardar o resultado
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-produtos
+          path: diagnostico-produtos/
