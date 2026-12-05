@@ -87,7 +87,7 @@ jobs:
           NOTA: ${{ github.event.inputs.nota }}
           GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
           DATA_ENTRADA: ${{ github.event.inputs.data_entrada }}
-          CIENCIA_AUTO: ${{ vars.CIENCIA_AUTO || 'nao' }}
+          CIENCIA_AUTO: ${{ vars.CIENCIA_AUTO || 'sim' }}
           API_URL: ${{ secrets.API_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
@@ -123,7 +123,7 @@ jobs:
           MODO: auto
           GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
           AVISAR_GRUPO: ${{ vars.AVISAR_GRUPO || 'nao' }}
-          CIENCIA_AUTO: ${{ vars.CIENCIA_AUTO || 'nao' }}
+          CIENCIA_AUTO: ${{ vars.CIENCIA_AUTO || 'sim' }}
           API_URL: ${{ secrets.API_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
