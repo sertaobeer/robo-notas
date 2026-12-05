@@ -10,7 +10,7 @@
 #              Manda o relatório SÓ para o seu WhatsApp.
 #
 # Segredos usados: API_URL, API_TOKEN, LEMBRETE_ID, GRUPO_FOTOS_ID (este só no modo testar)
- 
+
 import io
 import json
 import os
@@ -19,16 +19,16 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
- 
+
 E = os.environ
 MODO = (E.get("MODO") or "testar").strip()
 BASE = (E.get("API_URL") or "").strip().rstrip("/")
 TOKEN = (E.get("API_TOKEN") or "").strip()
 LEMBRETE = (E.get("LEMBRETE_ID") or "").strip()
 GRUPO = (E.get("GRUPO_FOTOS_ID") or "").strip()
-DIAS = int(E.get("DIAS_FOTOS") or "15")
+DIAS = int(E.get("DIAS_FOTOS") or "4")
 FUSO = timezone(timedelta(hours=-3))
- 
+
 # CNPJ do emitente (dentro da chave) -> nome curto do fornecedor
 FORNECEDORES = {
     "00155678000143": "DISFROTA (Ambev)",
@@ -41,8 +41,8 @@ FORNECEDORES = {
     "05931942000107": "EMPÓRIO CEARENSE",
 }
 CNPJ_LOJA_RAIZ = "37464507"
- 
- 
+
+
 def api(metodo, corpo=None, tentativas=3, query=""):
     if not BASE or not TOKEN:
         raise SystemExit("ERRO: faltam os segredos API_URL e/ou API_TOKEN")
@@ -65,17 +65,17 @@ def api(metodo, corpo=None, tentativas=3, query=""):
                 time.sleep(3)
                 continue
             raise SystemExit(f"ERRO ao chamar a Green API ({metodo}): {e}")
- 
- 
+
+
 def enviar(texto, destino):
     api("sendMessage", {"chatId": destino, "message": texto})
- 
- 
+
+
 def baixar(url):
     with urllib.request.urlopen(url, timeout=90) as r:
         return r.read()
- 
- 
+
+
 # ---------- chave de acesso ----------
 def dv_ok(chave):
     if not re.fullmatch(r"\d{44}", chave):
@@ -85,8 +85,8 @@ def dv_ok(chave):
         soma += int(d) * pesos[i % 8]
     resto = soma % 11
     return (0 if resto < 2 else 11 - resto) == int(chave[43])
- 
- 
+
+
 def descrever(chave):
     cnpj = chave[6:20]
     return {
@@ -99,8 +99,8 @@ def descrever(chave):
         "serie": str(int(chave[22:25])),
         "numero": f"{int(chave[25:34]):,}".replace(",", "."),
     }
- 
- 
+
+
 def ler_codigos(imagem_bytes):
     import zxingcpp
     from PIL import Image, ImageOps
@@ -137,8 +137,8 @@ def ler_codigos(imagem_bytes):
         if achados:
             break
     return list(dict.fromkeys(achados))
- 
- 
+
+
 def ler_pdf(pdf_bytes):
     # DANFE em PDF: procura a chave no texto e, se não tiver, lê o código de barras da 1ª página
     try:
@@ -158,17 +158,18 @@ def ler_pdf(pdf_bytes):
         if achados:
             break
     return list(dict.fromkeys(achados))
- 
- 
+
+
 def chaves_no_texto(texto):
     t = re.sub(r"[\s.\-]", "", texto or "")
     return re.findall(r"(?<!\d)\d{44}(?!\d)", t)
- 
+
+
 PALAVRAS_NOTA = ("DANFE", "NF-E", "NFE", "NOTA FISCAL", "CHAVE DE ACESSO", "DOCUMENTO AUXILIAR", "PROTOCOLO DE AUTORIZ",
                  "DESTINATARIO", "DESTINATÁRIO", "EMITENTE", "DADOS DOS PRODUTOS", "CALCULO DO IMPOSTO", "CÁLCULO DO IMPOSTO",
                  "TRANSPORTADOR", "NATUREZA DA OPERA", "INSCRIÇÃO ESTADUAL", "INSCRICAO ESTADUAL", "VALOR TOTAL DA NOTA")
- 
- 
+
+
 def chaves_por_ocr(texto):
     # a chave vem impressa embaixo do código de barras (ex.: 2325 1100 1556 ...): junta os dígitos de cada linha
     achados = []
@@ -180,8 +181,8 @@ def chaves_por_ocr(texto):
             if c[20:22] == "55" and dv_ok(c):
                 achados.append(c)
     return list(dict.fromkeys(achados))
- 
- 
+
+
 def numeros_por_ocr(texto):
     # números soltos de 4 a 9 dígitos (ex.: "Nº 410116", "000.410.116"): servem para achar a nota na lista do Linx
     nums = set()
@@ -190,8 +191,8 @@ def numeros_por_ocr(texto):
         if 1000 <= n <= 999999999:
             nums.add(str(n))
     return nums
- 
- 
+
+
 def ler_ocr(imagem_bytes):
     """Lê o texto da foto. Devolve (chaves, parece_nota, números). Sem tesseract: ([], None, set())."""
     import shutil
@@ -204,7 +205,7 @@ def ler_ocr(imagem_bytes):
     if max(im.size) > 2000:
         f = 2000 / max(im.size)
         im = im.resize((int(im.width * f), int(im.height * f)))
- 
+
     def ocr(img, psm):
         with tempfile.TemporaryDirectory() as tmp:
             arq = os.path.join(tmp, "o.png")
@@ -213,7 +214,7 @@ def ler_ocr(imagem_bytes):
                 return subprocess.run(["tesseract", arq, "stdout", "--psm", str(psm)], capture_output=True, text=True, timeout=40).stdout
             except Exception:
                 return ""
- 
+
     pontos = lambda t: sum(1 for w in PALAVRAS_NOTA if w in (t or "").upper())
     melhor, melhor_ang, chaves = "", 0, []
     for ang in (0, 90, 270, 180):
@@ -223,7 +224,7 @@ def ler_ocr(imagem_bytes):
         chaves = chaves_por_ocr(t)
         if chaves or pontos(t) >= 3:
             break
-    parece = pontos(melhor) >= 2
+    parece = pontos(melhor) >= 3
     textos = melhor
     if parece and not chaves:
         # parece nota: lê de novo, ampliada e com mais contraste, para pegar a chave/número impressos
@@ -236,8 +237,8 @@ def ler_ocr(imagem_bytes):
             if chaves:
                 break
     return chaves, parece, (numeros_por_ocr(textos) if parece else set())
- 
- 
+
+
 def ler_email_xml():
     """Lê (sem apagar e sem marcar como lido) os e-mails dos últimos dias e guarda os XML de NF-e
     destinados ao CNPJ da loja em xml_grupo/<chave>.xml. Só roda se EMAIL_USUARIO e EMAIL_SENHA existirem."""
@@ -251,7 +252,7 @@ def ler_email_xml():
     cnpj_loja = re.sub(r"\D", "", os.environ.get("CNPJ_LOJA", ""))
     os.makedirs("xml_grupo", exist_ok=True)
     achadas = []
- 
+
     def guardar(conteudo):
         ch = re.findall(rb"<chNFe>(\d{44})</chNFe>", conteudo) or re.findall(rb'Id="NFe(\d{44})"', conteudo)
         dest = re.search(rb"<dest>.*?<CNPJ>(\d{14})</CNPJ>", conteudo, re.S)
@@ -261,7 +262,7 @@ def ler_email_xml():
         with open(os.path.join("xml_grupo", c + ".xml"), "wb") as fx:
             fx.write(conteudo)
         achadas.append(c)
- 
+
     try:
         M = imaplib.IMAP4_SSL(host, timeout=60)
         M.login(usuario, senha)
@@ -299,8 +300,8 @@ def ler_email_xml():
     achadas = list(dict.fromkeys(achadas))
     print(f"E-mail: {len(achadas)} XML de NF-e para a loja nos últimos {DIAS} dias")
     return {"xml": achadas}
- 
- 
+
+
 # ---------- modos ----------
 def modo_grupos():
     contatos = api("getContacts") or []
@@ -320,32 +321,18 @@ def modo_grupos():
     if LEMBRETE:
         enviar(texto, LEMBRETE)
         print("Lista enviada para o LEMBRETE_ID.")
- 
- 
+
+
 def ler_fotos(vistas):
     limite = time.time() - DIAS * 86400
-    # o grupo recebe muitas outras mensagens: busca cada vez mais histórico até cobrir os DIAS pedidos
-    hist = []
-    for qtd in (500, 1500, 4000, 10000):
-        hist = api("getChatHistory", {"chatId": GRUPO, "count": qtd}) or []
-        mais_velha = min((m.get("timestamp", 0) for m in hist), default=0)
-        if len(hist) < qtd or mais_velha <= limite:
-            break
-    # a Green API às vezes não grava no histórico as fotos que OUTRAS pessoas mandam no grupo
-    # (bug conhecido e documentado pela própria Green API: "Incoming and non-API media messages
-    # are not correctly written to the GetChatHistory method" – o jeito certo de pegar essas fotos
-    # é por esses dois "diários"). MAS os diários (lastIncomingMessages/lastOutgoingMessages) são
-    # da CONTA INTEIRA (todos os grupos/conversas que esse número do WhatsApp usa), e a própria
-    # Green API devolve no máximo as últimas 10 mil mensagens de TODA a conta nesse período – pedir
-    # os DIAS inteiros (15 dias) deixa esse limite fácil de estourar com o movimento de outros
-    # grupos/avisos automáticos, derrubando pro fora justo a foto nova que a gente precisa. Como o
-    # robô roda 3x por dia, uma janela bem menor (3 dias) já cobre folgado qualquer rodada perdida,
-    # e sobra muito mais espaço desse limite de 10 mil pras mensagens do grupo de notas de verdade.
+    # Lê até 500 mensagens APENAS do grupo ESTOQUE (cobre tranquilamente os 4 dias)
+    hist = api("getChatHistory", {"chatId": GRUPO, "count": 500}) or []
     ids = {m.get("idMessage") for m in hist}
+    # Janela curta de 8h (480 min) nos diários para não estourar o limite de 10.000 msgs da conta
     for metodo in ("lastIncomingMessages", "lastOutgoingMessages"):
         try:
-            extra = api(f"{metodo}", None, tentativas=2, query=f"minutes={min(DIAS, 3) * 1440}") or []
-        except BaseException as e:  # o diário é complemento: se falhar, segue só com o histórico
+            extra = api(f"{metodo}", None, tentativas=2, query="minutes=480") or []
+        except BaseException as e:
             print(f"Aviso: não consegui ler {metodo}: {e}")
             continue
         novos = [m for m in extra if m.get("chatId") == GRUPO and m.get("idMessage") not in ids]
@@ -353,7 +340,7 @@ def ler_fotos(vistas):
             m.setdefault("type", "incoming" if metodo == "lastIncomingMessages" else "outgoing")
             ids.add(m.get("idMessage"))
         hist += novos
-        print(f"{metodo}: {len(extra)} mensagens no diário, {len(novos)} do grupo que não estavam no histórico")
+        print(f"{metodo}: {len(extra)} mensagens na janela de 8h, {len(novos)} do grupo ESTOQUE")
     tipos = {}
     for m in hist:
         if m.get("timestamp", 0) >= limite:
@@ -364,7 +351,7 @@ def ler_fotos(vistas):
     ler_fotos.enviadas_img = sum(v for (t, tm), v in tipos.items() if t == "outgoing" and tm in ("imageMessage", "documentMessage"))
     print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
     os.makedirs("xml_grupo", exist_ok=True)
-    textos_chegada = []  # mensagens de texto do tipo "chegou a nota 412326"
+    textos_chegada = []
     ler_fotos.textos_chegada = textos_chegada
     candidatas = []  # (timestamp, texto) das fotos de nota sem chave legível
     lidas_ts = []    # horários das fotos em que a chave foi lida
@@ -385,12 +372,6 @@ def ler_fotos(vistas):
             chaves += chaves_no_texto(t or "")
         nome_arq = (m.get("fileName") or "").lower()
         nums_ocr = set()
-        if not chaves and tipo in ("textMessage", "extendedTextMessage"):
-            txt = " ".join(t for t in textos if t)
-            if re.search(r"(?i)\b(chegou|chegaram|chegada|recebi|recebemos|nota|nf|nfe|danfe)\b", txt):
-                nums_txt = numeros_por_ocr(txt)
-                if nums_txt:
-                    textos_chegada.append({"quando": f"{quando:%d/%m %H:%M} ({quem})", "numeros": sorted(nums_txt), "dt": quando, "quem": quem})
         if tipo in ("imageMessage", "documentMessage", "stickerMessage") or nome_arq.endswith((".pdf", ".xml", ".jpg", ".jpeg", ".png")):
             fotos += 1
             url = m.get("downloadUrl")
@@ -436,27 +417,26 @@ def ler_fotos(vistas):
     sobram = [c for c in candidatas if not any(abs(c[0] - u) <= 7200 for u in lidas_ts)]
     ilegiveis = [c[1] for c in sobram]
     sem_codigo = len(ilegiveis)
-    # para o modo fila: números lidos no texto dessas fotos (o robô procura na lista do Linx)
     ler_fotos.sem_chave = [{"quando": c[1], "numeros": c[2], "dt": c[3], "quem": c[4]} for c in sobram]
     print(f"Fotos/arquivos: {fotos} · com chave: {len(lidas_ts)} · outras fotos (não são nota): {outras} · "
           f"nota sem chave perto de outra lida: {len(candidatas) - len(ilegiveis)} · nota ilegível: {sem_codigo}")
     ler_fotos.ilegiveis = ilegiveis
     ler_fotos.outras = outras
     return notas, fotos, sem_codigo, erros
- 
- 
+
+
 def exigir_grupo():
     if not GRUPO.endswith("@g.us"):
         raise SystemExit("ERRO: cadastre o segredo GRUPO_FOTOS_ID com o código do grupo (termina em @g.us). Rode antes o modo 'grupos'.")
- 
- 
+
+
 def carregar_vistas():
     if os.path.exists("vistas.json"):
         with open("vistas.json", encoding="utf-8") as f:
             return json.loads(f.read() or "{}")
     return {}
- 
- 
+
+
 def modo_testar():
     exigir_grupo()
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
@@ -486,12 +466,12 @@ def modo_testar():
         raise SystemExit("ERRO: falta o segredo LEMBRETE_ID")
     enviar(texto, LEMBRETE)
     print("Resumo enviado para o LEMBRETE_ID (só para você).")
- 
- 
+
+
 def _nome_curto(nome):
     return (nome or "").split("(")[0].strip()
- 
- 
+
+
 def _mesmo_fornecedor(info, remetente):
     # confere pela 1ª palavra do nome conhecido (DISFROTA, FORTE, NEVES...); se o fornecedor não for conhecido, aceita
     if info["cnpj"] not in FORNECEDORES:
@@ -499,8 +479,8 @@ def _mesmo_fornecedor(info, remetente):
     palavra = re.sub(r"[^A-Z]", "", info["fornecedor"].split()[0].upper().replace("Ó", "O"))
     rem = (remetente or "").upper().replace("Ó", "O")
     return palavra[:5] in re.sub(r"[^A-Z]", "", rem) or palavra == "CERVEJARIA" and "PETROPOLIS" in rem
- 
- 
+
+
 def modo_status(so_fila=False):
     exigir_grupo()
     if not os.path.exists("linx.json"):
@@ -512,87 +492,17 @@ def modo_status(so_fila=False):
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
     email_info = ler_email_xml()
     hoje = datetime.now(FUSO)
-    # XMLs guardados (grupo ou e-mail), por número da nota: servem para lançar mesmo quando o Linx ainda não tem a nota
-    xml_por_num = {}
-    if os.path.isdir("xml_grupo"):
-        for arq in os.listdir("xml_grupo"):
-            c = arq[:-4]
-            if len(c) == 44 and c.isdigit():
-                xml_por_num.setdefault(str(int(c[25:34])), []).append(c)
- 
+
     pend = linx.get("pendentes")
     pend_nums = {str(int(p["numero"])) for p in pend} if pend is not None else None
- 
-    # fotos de nota SEM código legível: procura o número lido no texto da foto nas notas do Linx
-    extra_fila, ainda_ilegiveis, resgatadas = [], [], 0
-    lanc_nums = set()
-    for l in lanc:
-        try:
-            lanc_nums.add(str(int(l["numero"])))
-        except (ValueError, KeyError, TypeError):
-            pass
-    for sc in getattr(ler_fotos, "sem_chave", []):
-        nums = set(sc["numeros"])
-        if nums & {str(int(n["chave"][25:34])) for n in notas.values()}:
-            resgatadas += 1  # outra foto da mesma nota já foi lida pelo código
-            continue
-        cands = [c for c in manifesto if str(int(c[25:34])) in nums and c[20:22] == "55"]
-        if len(cands) == 1:
-            c = cands[0]
-            if c not in notas:
-                info = descrever(c)
-                info.update(valida=True, quem=sc["quem"], dt=sc["dt"], quando=f"{sc['dt']:%d/%m %H:%M}",
-                            no_linx=None, por_ocr=True)
-                notas[c] = info
-            resgatadas += 1
-            continue
-        pn = [p for p in (pend or []) if str(int(p["numero"])) in nums]
-        if len(pn) == 1:
-            p = pn[0]
-            if not any(x["numero"] == str(int(p["numero"])) for x in extra_fila):
-                extra_fila.append({"numero": str(int(p["numero"])), "serie": str(p.get("serie") or "").strip(),
-                                   "fornecedor": "(foto sem código)", "chave": "", "data": f"{sc['dt']:%d/%m/%Y %H:%M}",
-                                   "quem": sc["quem"], "xml": False, "por_ocr": True})
-            resgatadas += 1
-            continue
-        if nums & lanc_nums:
-            resgatadas += 1  # nota já lançada: não precisa avisar
-            continue
-        ainda_ilegiveis.append(sc["quando"])
-    # avisos de chegada por texto ("chegou a nota 412326"): mesma busca, mas sem avisar quando não achar
-    por_texto = 0
-    for sc in getattr(ler_fotos, "textos_chegada", []):
-        nums = set(sc["numeros"])
-        if nums & {str(int(n["chave"][25:34])) for n in notas.values()}:
-            continue
-        cands = [c for c in manifesto if str(int(c[25:34])) in nums and c[20:22] == "55"]
-        cands += [c for n in nums for c in xml_por_num.get(n, []) if c not in cands]
-        if len(cands) == 1:
-            c = cands[0]
-            info = descrever(c)
-            info.update(valida=True, quem=sc["quem"], dt=sc["dt"], quando=f"{sc['dt']:%d/%m %H:%M}", no_linx=None, por_texto=True)
-            notas[c] = info
-            por_texto += 1
-            continue
-        pn = [p for p in (pend or []) if str(int(p["numero"])) in nums]
-        if len(pn) == 1 and not any(x["numero"] == str(int(pn[0]["numero"])) for x in extra_fila):
-            p = pn[0]
-            extra_fila.append({"numero": str(int(p["numero"])), "serie": str(p.get("serie") or "").strip(),
-                               "fornecedor": "(aviso de chegada por mensagem)", "chave": "", "data": f"{sc['dt']:%d/%m/%Y %H:%M}",
-                               "quem": sc["quem"], "xml": False, "por_texto": True})
-            por_texto += 1
-    if por_texto:
-        print(f"Notas com chegada avisada por mensagem de texto: {por_texto}")
-    # nota achada só pelo número: se houver XML guardado com esse número, usa a chave dele
-    for x in extra_fila:
-        cs = xml_por_num.get(x["numero"], [])
-        if len(cs) == 1:
-            x["chave"], x["xml"] = cs[0], True
-    if hasattr(ler_fotos, "sem_chave"):
-        ler_fotos.ilegiveis = ainda_ilegiveis
-        sem_codigo = len(ainda_ilegiveis)
-    print(f"Fotos sem código resolvidas pelo número no texto: {resgatadas} · continuam ilegíveis: {sem_codigo}")
- 
+
+    # Aceita apenas notas com chave de 44 dígitos lida e validada (sem adivinhar por número solto)
+    extra_fila = []
+    ainda_ilegiveis = [sc["quando"] for sc in getattr(ler_fotos, "sem_chave", [])]
+    ler_fotos.ilegiveis = ainda_ilegiveis
+    sem_codigo = len(ainda_ilegiveis)
+    print(f"Notas ilegíveis (sem chave de 44 dígitos): {sem_codigo}")
+
     def lancada(info):
         # fonte principal: está na Manifestação do Linx e NÃO está mais em "NF-e importar" = já foi lançada
         num = str(int(info["chave"][25:34]))
@@ -605,7 +515,7 @@ def modo_status(so_fila=False):
             except ValueError:
                 continue
         return None
- 
+
     pendentes, lancadas_ok = [], []
     for n in notas.values():
         if not n["valida"]:
@@ -615,7 +525,7 @@ def modo_status(so_fila=False):
             lancadas_ok.append((n, l))
         else:
             pendentes.append(n)
- 
+
     # notas que aparecem no Linx, ainda não lançadas e sem foto de chegada
     fotografadas = set(notas)
     sem_foto = []
@@ -626,7 +536,7 @@ def modo_status(so_fila=False):
         if lancada(info):
             continue
         sem_foto.append((info, m))
- 
+
     if so_fila:
         # fila para o lançamento automático: chegou (foto) + já está no Linx + ainda não lançada
         def item(n):
@@ -686,8 +596,8 @@ def modo_status(so_fila=False):
         raise SystemExit("ERRO: falta o segredo LEMBRETE_ID")
     enviar(texto, LEMBRETE)
     print("Relatório enviado para o LEMBRETE_ID (só para você).")
- 
- 
+
+
 if __name__ == "__main__":
     if MODO == "grupos":
         modo_grupos()
@@ -699,4 +609,3 @@ if __name__ == "__main__":
         modo_status(so_fila=True)
     else:
         raise SystemExit(f"ERRO: modo desconhecido: {MODO}")
- 
