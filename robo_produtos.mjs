@@ -33,6 +33,60 @@ const lerLinhas = (page) =>
     return out;
   });
 
+
+// Zé: cada linha é [data-testid=inventory-table-row]; o interruptor é <hexa-v2-toggle data-testid="product-availability-toggle-ID">
+const lerLinhasZe = (page) =>
+  page.evaluate(() => {
+    const estadoToggle = (t) => {
+      const raiz = t.shadowRoot;
+      const cand = [t, ...(raiz ? raiz.querySelectorAll("input,[role=switch],[aria-checked],button,div,span") : [])];
+      for (const c of cand) {
+        if (c.checked === true) return true;
+        const ac = c.getAttribute && c.getAttribute("aria-checked");
+        if (ac === "true") return true;
+        if (ac === "false") return false;
+      }
+      for (const a of ["checked", "value", "active", "selected"]) {
+        const v = t.getAttribute(a);
+        if (v !== null) return v !== "false" && v !== "0";
+      }
+      if (typeof t.checked === "boolean") return t.checked;
+      if (typeof t.value !== "undefined" && t.value !== "") return t.value === true || t.value === "true";
+      const cls = (raiz ? raiz.innerHTML : "") + " " + t.className;
+      return /checked|\bon\b|active/i.test(cls) ? true : null;
+    };
+    const out = [];
+    document.querySelectorAll('[data-testid="inventory-table-row"]').forEach((row, i) => {
+      const t = row.querySelector('[data-testid^="product-availability-toggle-"]');
+      if (!t) return;
+      const id = t.getAttribute("data-testid").replace("product-availability-toggle-", "");
+      const nome = row.querySelector("img")?.alt || "";
+      out.push({
+        id, nome, ativo: estadoToggle(t), texto: (row.innerText || "").trim() || nome,
+        debug: i < 3 ? { toggleHtml: t.outerHTML, shadow: t.shadowRoot ? t.shadowRoot.innerHTML.slice(0, 1500) : null, props: { checked: t.checked, value: t.value } } : undefined,
+      });
+    });
+    return out;
+  });
+
+
+// iFood: cada produto é <tr data-testid="product-row-UUID">; o interruptor "Em venda" é o ÚLTIMO input checkbox da linha
+// (o primeiro, name="select-products", é só a caixinha de seleção).
+const lerLinhasIfood = (page) =>
+  page.evaluate(() => {
+    const out = [];
+    document.querySelectorAll('tr[data-testid^="product-row-"]').forEach((tr, i) => {
+      const id = tr.getAttribute("data-testid").replace("product-row-", "");
+      const nome = (tr.querySelector("a")?.innerText || "").trim();
+      const t = tr.innerText || "";
+      const ean = (t.match(/EAN\s*([A-Za-z0-9]+)/) || [])[1] || "";
+      const preco = (t.match(/R\$\s*([\d.,]+)/) || [])[1] || "";
+      const sw = [...tr.querySelectorAll('input[type=checkbox]')].filter((x) => x.name !== "select-products").pop();
+      out.push({ id, nome, ean, preco, ativo: sw ? sw.checked : null, texto: t.replace(/\s+/g, " ").trim(), debug: i < 2 ? { sw: sw ? sw.outerHTML : null } : undefined });
+    });
+    return out;
+  });
+
 async function foto(page, nome) { await page.screenshot({ path: `${DIR}/${nome}.png`, fullPage: true }).catch(() => {}); }
 
 async function zeColeta(browser) {
@@ -56,9 +110,9 @@ async function zeColeta(browser) {
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
     await foto(page, `ze-pagina-${p}`);
     if (p === 1) fs.writeFileSync(`${DIR}/ze-pagina-1.html`, await page.content());
-    const linhas = await lerLinhas(page);
-    const novas = linhas.filter((l) => !vistos.has(l.texto));
-    novas.forEach((l) => vistos.add(l.texto));
+    const linhas = await lerLinhasZe(page);
+    const novas = linhas.filter((l) => !vistos.has(l.id));
+    novas.forEach((l) => vistos.add(l.id));
     console.log(`Zé página ${p}: ${linhas.length} linhas, ${novas.length} novas`);
     todos.push(...novas);
     if (!novas.length) break;
@@ -68,44 +122,88 @@ async function zeColeta(browser) {
 }
 
 async function ifoodColeta(browser) {
-  if (!env.IFOOD_SESSAO) throw new Error("falta o segredo IFOOD_SESSAO");
-  let bruto = Buffer.from(env.IFOOD_SESSAO.trim(), "base64");
+  const b64 = env.IFOOD_SESSAO || (fs.existsSync("ifood-sessao.json") ? fs.readFileSync("ifood-sessao.json").toString("base64") : "");
+  if (!b64) throw new Error("falta o segredo IFOOD_SESSAO");
+  let bruto = Buffer.from(b64.trim(), "base64");
   if (bruto[0] === 0x1f && bruto[1] === 0x8b) bruto = zlib.gunzipSync(bruto); // formato reduzido (gzip)
   const estado = JSON.parse(bruto.toString("utf8"));
   const ctx = await browser.newContext({ storageState: estado, viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
   await page.goto("https://portal.ifood.com.br/catalog/items/active", { waitUntil: "domcontentloaded", timeout: 60000 });
   await esp(6000);
-  if (/login|signin|auth/i.test(page.url())) { await foto(page, "ifood-sessao-expirada"); throw new Error("iFood: sessão expirou. Rode salvar_sessao_ifood.mjs de novo e atualize o segredo IFOOD_SESSAO."); }
+  if (/login|signin|auth/i.test(page.url())) { await foto(page, "ifood-sessao-expirada"); fs.writeFileSync(`${DIR}/ifood-sessao-info.json`, JSON.stringify({ url: page.url(), cookies: estado.cookies.map((c) => c.domain + " " + c.name), origens: (estado.origins || []).map((o) => o.origin + " " + (o.localStorage || []).map((i) => i.name).join(",")) }, null, 1)); throw new Error("iFood: sessão expirou. Rode salvar_sessao_ifood.mjs de novo e atualize o segredo IFOOD_SESSAO."); }
   // fecha avisos/novidades do portal (ex.: "Conheça iFood IA") que cobrem a lista
-  for (let i = 0; i < 4; i++) {
-    const fechar = page.getByText(/^(Pular|Fechar|Agora não|Entendi)$/i).first();
-    if (!(await fechar.count())) break;
-    await fechar.click({ timeout: 3000 }).catch(() => {});
-    await esp(1500);
+  const tiraAvisos = async () => {
+    for (const rot of ["Pular", "Fechar", "Agora não", "Entendi"]) {
+      const bt = page.locator(`button:has-text("${rot}"), a:has-text("${rot}"), [role=button]:has-text("${rot}")`);
+      for (let i = 0; i < (await bt.count()); i++) await bt.nth(i).click({ force: true, timeout: 2000 }).catch(() => {});
+    }
+    // plano B: remove da página qualquer camada de aviso do assistente de IA
+    await page.evaluate(() => {
+      document.querySelectorAll('[data-testid^="partners-ai-chat"]').forEach((e) => { if (/overlay|onboarding/i.test(e.getAttribute("data-testid"))) e.remove(); });
+    }).catch(() => {});
+  };
+  await tiraAvisos();
+  await esp(1500);
+  // padrão: só os produtos "Em venda" (rápido). Com o argumento "completo": todos os produtos (1500+, demora).
+  const completo = process.argv.includes("completo");
+  if (completo) {
+    await page.locator('[data-testid="chip-ALL"] label').first().click({ force: true, timeout: 8000 }).catch(() => {});
+  } else {
+    const soAtivos = async () => {
+      await esp(3500);
+      const l = await lerLinhasIfood(page);
+      return l.length > 0 && l.every((x) => x.ativo === true);
+    };
+    const metodos = [
+      ["clique no texto", () => page.locator('[data-testid="chip-active"] label').first().click({ force: true, timeout: 5000 })],
+      ["clique na caixinha", () => page.locator('[data-testid="chip-active"] [role=checkbox]').first().click({ force: true, timeout: 5000 })],
+      ["marcar o campo", () => page.locator('[data-testid="chip-active"] input').first().check({ force: true, timeout: 5000 })],
+      ["clique pelo código", () => page.evaluate(() => document.querySelector('[data-testid="chip-active"] input')?.click())],
+    ];
+    let ok = false;
+    for (const [nome, fazer] of metodos) {
+      await tiraAvisos();
+      await fazer().catch((e) => console.log("  (" + nome + " falhou: " + String(e.message).split("\n")[0] + ")"));
+      const estados = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid^="chip-"] input')].map((i) => [i.value, i.checked]))).catch(() => ({}));
+      console.log(`Filtro: tentei "${nome}" → chips ${JSON.stringify(estados)}`);
+      // se "Todos" ficou marcado junto, desmarca
+      if (estados.ALL) { await page.locator('[data-testid="chip-ALL"] label').first().click({ force: true, timeout: 3000 }).catch(() => {}); }
+      await foto(page, "ifood-filtro-" + nome.replace(/\s/g, "-"));
+      if (await soAtivos()) { ok = true; console.log(`Filtro "Em venda" funcionou com: ${nome}`); break; }
+    }
+    if (!ok) console.log("ATENÇÃO: nenhum jeito de filtrar 'Em venda' funcionou; vou ler a lista como está.");
   }
-  await page.getByText(/^Todos$/).first().click({ timeout: 8000 }).catch(() => {});
   await esp(3000);
   await foto(page, "ifood-inicio");
   fs.writeFileSync(`${DIR}/ifood-pagina.html`, await page.content());
   const todos = [];
   const vistos = new Set();
-  let semNovas = 0;
-  for (let i = 0; i < 60 && semNovas < 3; i++) {
-    const linhas = await lerLinhas(page);
-    const novas = linhas.filter((l) => !vistos.has(l.texto));
-    novas.forEach((l) => vistos.add(l.texto));
+  const maxPag = process.argv.includes("completo") ? 800 : 60;
+  for (let pag = 1; pag <= maxPag; pag++) {
+    await page.waitForSelector('tr[data-testid^="product-row-"]', { timeout: 20000 }).catch(() => {});
+    const linhas = await lerLinhasIfood(page);
+    const novas = linhas.filter((l) => !vistos.has(l.id));
+    novas.forEach((l) => vistos.add(l.id));
     todos.push(...novas);
-    semNovas = novas.length ? 0 : semNovas + 1;
-    // rola a lista (a rolagem pode ser de um painel interno) e tenta "próxima página"
-    await page.evaluate(() => {
-      document.querySelectorAll("*").forEach((e) => { if (e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop += 1500; });
-      window.scrollBy(0, 1500);
-    });
-    const prox = page.locator('button[aria-label*="róxima" i], button:has-text("Próxima"), [aria-label*="next" i]').first();
-    if (await prox.count() && (await prox.isEnabled().catch(() => false))) { await prox.click().catch(() => {}); await esp(2500); } else await esp(1200);
+    if (pag === 1 || pag % 5 === 0) console.log(`iFood página ${pag}: ${linhas.length} linhas, ${novas.length} novas (total ${todos.length})`);
+    const prox = page.locator('[data-testid="page-next"]').first();
+    if (!(await prox.count())) { console.log("iFood: fim (não há botão Próximo)"); break; }
+    if (await prox.isDisabled().catch(() => true)) { console.log(`iFood: fim na página ${pag} (botão Próximo desligado)`); break; }
+    const primeiro = linhas[0]?.id;
+    await tiraAvisos();
+    await prox.evaluate((el) => el.click()).catch(() => {});
+    // espera a lista TROCAR de verdade (a primeira linha muda); se não mudar em 20s, tenta clicar de novo uma vez
+    let mudou = false;
+    for (let t = 0; t < 2 && !mudou; t++) {
+      mudou = await page.waitForFunction((id) => { const r = document.querySelector('tr[data-testid^="product-row-"]'); return r && r.getAttribute("data-testid") !== "product-row-" + id; }, primeiro, { timeout: 20000 }).then(() => true).catch(() => false);
+      if (!mudou) await prox.evaluate((el) => el.click()).catch(() => {});
+    }
+    if (!mudou) { console.log(`iFood: a lista não mudou depois do Próximo na página ${pag}; parei aqui (total ${todos.length}).`); break; }
+    await esp(600);
   }
-  console.log(`iFood: ${todos.length} produtos lidos`);
+  console.log(`iFood: ${todos.length} produtos lidos, ${todos.filter((x) => x.ativo).length} ativos`);
+  if (!process.argv.includes("completo") && todos.some((x) => !x.ativo)) console.log("ATENÇÃO: o filtro 'Em venda' não pegou: vieram produtos desligados.");
   await foto(page, "ifood-fim");
   await ctx.close();
   return todos;
@@ -113,7 +211,9 @@ async function ifoodColeta(browser) {
 
 const browser = await chromium.launch({ headless: true });
 const res = { quando: new Date().toISOString(), ze: null, ifood: null, erros: [] };
+const so = process.argv[2] === "completo" ? "" : process.argv[2];
 for (const [nome, fn] of [["ze", zeColeta], ["ifood", ifoodColeta]]) {
+  if (so && so !== nome) continue;
   try { res[nome] = (await fn(browser)).map((l) => ({ ...l, texto: limpa(l.texto) })); }
   catch (e) { console.error(nome + ":", e.message); res.erros.push(`${nome}: ${e.message}`); }
 }
