@@ -331,12 +331,20 @@ def ler_fotos(vistas):
         mais_velha = min((m.get("timestamp", 0) for m in hist), default=0)
         if len(hist) < qtd or mais_velha <= limite:
             break
-    # a Green API às vezes não grava no histórico as fotos que OUTRAS pessoas mandam no grupo:
-    # junta também os diários de mensagens recebidas e enviadas, filtrando só o grupo
+    # a Green API às vezes não grava no histórico as fotos que OUTRAS pessoas mandam no grupo
+    # (bug conhecido e documentado pela própria Green API: "Incoming and non-API media messages
+    # are not correctly written to the GetChatHistory method" – o jeito certo de pegar essas fotos
+    # é por esses dois "diários"). MAS os diários (lastIncomingMessages/lastOutgoingMessages) são
+    # da CONTA INTEIRA (todos os grupos/conversas que esse número do WhatsApp usa), e a própria
+    # Green API devolve no máximo as últimas 10 mil mensagens de TODA a conta nesse período – pedir
+    # os DIAS inteiros (15 dias) deixa esse limite fácil de estourar com o movimento de outros
+    # grupos/avisos automáticos, derrubando pro fora justo a foto nova que a gente precisa. Como o
+    # robô roda 3x por dia, uma janela bem menor (3 dias) já cobre folgado qualquer rodada perdida,
+    # e sobra muito mais espaço desse limite de 10 mil pras mensagens do grupo de notas de verdade.
     ids = {m.get("idMessage") for m in hist}
     for metodo in ("lastIncomingMessages", "lastOutgoingMessages"):
         try:
-            extra = api(f"{metodo}", None, tentativas=2, query=f"minutes={DIAS * 1440}") or []
+            extra = api(f"{metodo}", None, tentativas=2, query=f"minutes={min(DIAS, 3) * 1440}") or []
         except BaseException as e:  # o diário é complemento: se falhar, segue só com o histórico
             print(f"Aviso: não consegui ler {metodo}: {e}")
             continue
