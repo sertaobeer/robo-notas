@@ -103,7 +103,7 @@ def descrever(chave):
 
 def ler_codigos(imagem_bytes):
     import zxingcpp
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageEnhance, ImageOps
     im = ImageOps.exif_transpose(Image.open(io.BytesIO(imagem_bytes))).convert("RGB")
     achados = []
     tentativas = [im]
@@ -116,6 +116,10 @@ def ler_codigos(imagem_bytes):
     cinza = ImageOps.grayscale(im)
     tentativas.append(cinza)
     tentativas.append(ImageOps.autocontrast(cinza, cutoff=2))
+    tentativas.append(ImageEnhance.Sharpness(ImageOps.autocontrast(cinza, cutoff=4)).enhance(2.0))
+    # binarização em preto e branco puro ajuda muito em papel cinza ou ondulado
+    for limiar in (110, 140, 170):
+        tentativas.append(cinza.point(lambda p, t=limiar: 255 if p > t else 0))
     # foto torta/de lado: gira
     for ang in (90, 180, 270):
         tentativas.append(cinza.rotate(ang, expand=True))
@@ -166,15 +170,32 @@ def chaves_no_texto(texto):
 
 
 PALAVRAS_NOTA = ("DANFE", "NF-E", "NFE", "NOTA FISCAL", "CHAVE DE ACESSO", "DOCUMENTO AUXILIAR", "PROTOCOLO DE AUTORIZ",
+                 "PROTOCOLO", "PORTAL NACIONAL", "SEFAZ", "AUTENTICIDADE",
                  "DESTINATARIO", "DESTINATÁRIO", "EMITENTE", "DADOS DOS PRODUTOS", "CALCULO DO IMPOSTO", "CÁLCULO DO IMPOSTO",
                  "TRANSPORTADOR", "NATUREZA DA OPERA", "INSCRIÇÃO ESTADUAL", "INSCRICAO ESTADUAL", "VALOR TOTAL DA NOTA")
+
+
+def _limpar_digitos_ocr(s):
+    mapa = str.maketrans({"O": "0", "o": "0", "D": "0", "Q": "0",
+                          "I": "1", "l": "1", "|": "1", "!": "1",
+                          "Z": "2", "z": "2",
+                          "S": "5", "s": "5",
+                          "B": "8"})
+    return re.sub(r"\D", "", (s or "").translate(mapa))
 
 
 def chaves_por_ocr(texto):
     # a chave vem impressa embaixo do código de barras (ex.: 2325 1100 1556 ...): junta os dígitos de cada linha
     achados = []
-    linhas = [re.sub(r"\D", "", l) for l in (texto or "").splitlines()]
-    blocos = linhas + [a + b for a, b in zip(linhas, linhas[1:])]
+    linhas_raw = (texto or "").splitlines()
+    linhas = [re.sub(r"\D", "", l) for l in linhas_raw]
+    linhas_fix = [_limpar_digitos_ocr(l) for l in linhas_raw]
+    blocos = (
+        linhas
+        + [a + b for a, b in zip(linhas, linhas[1:])]
+        + linhas_fix
+        + [a + b for a, b in zip(linhas_fix, linhas_fix[1:])]
+    )
     for d in blocos:
         for i in range(0, max(0, len(d) - 43)):
             c = d[i:i + 44]
@@ -222,15 +243,15 @@ def ler_ocr(imagem_bytes):
         if pontos(t) > pontos(melhor):
             melhor, melhor_ang = t, ang
         chaves = chaves_por_ocr(t)
-        if chaves or pontos(t) >= 3:
+        if chaves or pontos(t) >= 2:
             break
-    parece = pontos(melhor) >= 3
+    parece = pontos(melhor) >= 1
     textos = melhor
     if parece and not chaves:
-        # parece nota: lê de novo, ampliada e com mais contraste, para pegar a chave/número impressos
+        # parece nota: lê de novo, ampliada e com mais contraste, para pegar a chave impressa
         g = ImageOps.autocontrast(im.rotate(melhor_ang, expand=True) if melhor_ang else im, cutoff=2)
         g = g.resize((g.width * 2, g.height * 2))
-        for psm in (6, 11):
+        for psm in (6, 11, 4):
             t = ocr(g, psm)
             textos += "\n" + t
             chaves = chaves_por_ocr(t)
@@ -328,10 +349,10 @@ def ler_fotos(vistas):
     # Lê até 500 mensagens APENAS do grupo ESTOQUE (cobre tranquilamente os 4 dias)
     hist = api("getChatHistory", {"chatId": GRUPO, "count": 500}) or []
     ids = {m.get("idMessage") for m in hist}
-    # Janela curta de 8h (480 min) nos diários para não estourar o limite de 10.000 msgs da conta
+    # Janela de 24h (1440 min) nos diários para pegar fotos enviadas por outros membros ontem sem estourar 10.000 msgs
     for metodo in ("lastIncomingMessages", "lastOutgoingMessages"):
         try:
-            extra = api(f"{metodo}", None, tentativas=2, query="minutes=480") or []
+            extra = api(f"{metodo}", None, tentativas=2, query="minutes=1440") or []
         except BaseException as e:
             print(f"Aviso: não consegui ler {metodo}: {e}")
             continue
@@ -340,7 +361,7 @@ def ler_fotos(vistas):
             m.setdefault("type", "incoming" if metodo == "lastIncomingMessages" else "outgoing")
             ids.add(m.get("idMessage"))
         hist += novos
-        print(f"{metodo}: {len(extra)} mensagens na janela de 8h, {len(novos)} do grupo ESTOQUE")
+        print(f"{metodo}: {len(extra)} mensagens na janela de 24h, {len(novos)} do grupo ESTOQUE")
     tipos = {}
     for m in hist:
         if m.get("timestamp", 0) >= limite:
