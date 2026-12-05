@@ -57,8 +57,8 @@ jobs:
       - name: Instalar o leitor de código de barras
         run: |
           pip install --quiet zxing-cpp pillow pymupdf
-          # leitor de texto (OCR): separa foto de nota de outras fotos e lê o número/chave quando o código de barras falha
-          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr > /dev/null || echo "tesseract não instalou – sigo sem OCR"
+          # leitor de texto (OCR) com dicionário português: lê chave/número mesmo quando o código de barras falha
+          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por > /dev/null || echo "tesseract não instalou – sigo sem OCR"
  
       - uses: actions/setup-node@v4
         if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto","teste_precos"]'), env.MODO_ESCOLHIDO)
@@ -110,6 +110,7 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
           GRUPO_FOTOS_ID: ${{ secrets.GRUPO_FOTOS_ID }}
+          DIAS_FOTOS: ${{ vars.DIAS_FOTOS || '15' }}
           # opcional: e-mail onde os fornecedores mandam o XML das notas (o robô só lê, não apaga nem marca como lido)
           EMAIL_IMAP: ${{ secrets.EMAIL_IMAP }}
           EMAIL_USUARIO: ${{ secrets.EMAIL_USUARIO }}
@@ -154,4 +155,3 @@ jobs:
           path: diagnostico/
           retention-days: 7
           if-no-files-found: ignore
- 
