@@ -104,7 +104,7 @@ async function zeColeta(browser) {
   await esp(2500);
   const todos = [];
   const vistos = new Set();
-  for (let p = 1; p <= 10; p++) {
+  for (let p = 1; p <= 60; p++) {
     await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
     await esp(4000);
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
@@ -130,8 +130,22 @@ async function ifoodColeta(browser) {
   const ctx = await browser.newContext({ storageState: estado, viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
   await page.goto("https://portal.ifood.com.br/catalog/items/active", { waitUntil: "domcontentloaded", timeout: 60000 });
-  await esp(6000);
-  if (/login|signin|auth/i.test(page.url())) { await foto(page, "ifood-sessao-expirada"); fs.writeFileSync(`${DIR}/ifood-sessao-info.json`, JSON.stringify({ url: page.url(), cookies: estado.cookies.map((c) => c.domain + " " + c.name), origens: (estado.origins || []).map((o) => o.origin + " " + (o.localStorage || []).map((i) => i.name).join(",")) }, null, 1)); throw new Error("iFood: sessão expirou. Rode salvar_sessao_ifood.mjs de novo e atualize o segredo IFOOD_SESSAO."); }
+  // espera até 45s: a página passa por "Carregando..." e redirecionamentos antes de mostrar a lista
+  let logado = false, cliqueiAcessar = false;
+  for (let i = 0; i < 45 && !logado; i++) {
+    await esp(1000);
+    logado = (await page.locator('tr[data-testid^="product-row-"], [data-testid="chip-ALL"]').count().catch(() => 0)) > 0;
+    if (!logado && !cliqueiAcessar && /\/login/.test(page.url())) {
+      const bt = page.getByRole("button", { name: /^Acessar$/ }).first();
+      if (await bt.count().catch(() => 0)) { cliqueiAcessar = true; console.log("iFood: tela de entrada; clicando em Acessar (a sessão salva deve entrar sozinha)"); await bt.click({ timeout: 3000 }).catch(() => {}); }
+    }
+  }
+  if (!logado) {
+    await foto(page, "ifood-sessao-expirada");
+    const texto = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
+    fs.writeFileSync(`${DIR}/ifood-sessao-info.json`, JSON.stringify({ url: page.url(), texto, cookies: estado.cookies.map((c) => c.domain + " " + c.name) }, null, 1));
+    throw new Error("iFood: não entrei no catálogo em 45s (endereço: " + page.url() + "). Tela: " + texto);
+  }
   // fecha avisos/novidades do portal (ex.: "Conheça iFood IA") que cobrem a lista
   const tiraAvisos = async () => {
     for (const rot of ["Pular", "Fechar", "Agora não", "Entendi"]) {
