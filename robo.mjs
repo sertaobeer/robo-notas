@@ -1546,6 +1546,8 @@ export async function lerManifestacao() {
       } catch (e) {
         auto.erro = "não achei a fila.json (a leitura das fotos do grupo falhou)";
       }
+      // diagnóstico: o que a fila.json tem ANTES de qualquer filtro (pra ver o que as fotos do grupo realmente acharam)
+      await foto("A0. fila.json bruta (antes de filtrar)", JSON.stringify({ fila, verificar, esperando: auto.esperando }).slice(0, 8000)).catch(() => {});
       const gravar = (env.GRAVAR || "").trim() === "sim";
       let pend = null;
       try {
@@ -1574,11 +1576,24 @@ export async function lerManifestacao() {
       } else fila = [];
       // notas com foto que estão na Manifestação, mas fora da fila do Linx: já lançadas, ou o Linx só tem o resumo
       auto.conferidas = 0;
-      for (const v of verificar.slice(0, 15)) {
+      // a fila.json traz "verificar" da mais antiga pra mais nova; conferir sempre as 15 mais antigas faz uma
+      // nota antiga "zumbi" (presa há semanas, sem nunca ganhar XML) tomar o lugar de nota nova de verdade –
+      // por isso aqui a ordem é invertida: as mais recentes primeiro, dentro do limite de 15 por rodada.
+      for (const v of [...verificar].reverse().slice(0, 15)) {
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
         const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
         if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
         if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
+      }
+      // notas que chegaram pela foto mas ainda não têm Ciência da Operação feita (fila.json: esperando_linx):
+      // sem isso elas ficavam paradas pra sempre, nunca viravam fila nem tentavam lançar. Com CIENCIA_AUTO=sim,
+      // o lancarNota mais abaixo faz a Ciência, pede o XML à SEFAZ e lança sozinho (ver cienciaPelaManifestacao).
+      for (const v of [...(auto.esperando || [])].reverse().slice(0, 8)) {
+        if (fila.some((x) => x.numero === v.numero)) continue;
+        const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
+        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
+        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
+        fila.push(v);
       }
       let lancadasAgora = 0;
       for (const item of fila) {
@@ -1938,9 +1953,13 @@ async function main() {
     for (const x of trav) blocos.push(blocoNota(x, x.etapa === "salvar clicado" ? "duvida" : "trava"));
     for (const x of err) blocos.push(blocoNota(x, "erro"));
     blocos.forEach((b, k) => { if (k) L.push("", "———"); L.push(...b); });
-    if (A.esperando.length) {
+    // tira da lista "ainda não tem a nota" quem já foi tentado/lançado/conferido nesta rodada (entrou pela
+    // fila via o loop de esperando_linx acima) – senão a nota aparecia duas vezes na mensagem.
+    const jaTratadosAgora = new Set([...A.resultados.map((x) => String(parseInt(x.nota, 10))), ...((A.conferidasLista || []).map((x) => String(parseInt(x.numero, 10))))]);
+    const esperandoRestante = (A.esperando || []).filter((e) => !jaTratadosAgora.has(String(parseInt(e.numero, 10))));
+    if (esperandoRestante.length) {
       L.push("", "⏳ *Chegaram, mas o Linx ainda não tem a nota*");
-      for (const e of A.esperando) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
+      for (const e of esperandoRestante) L.push(`• ${curto(e.fornecedor)} · nota ${milhar(e.numero)} (foto de ${e.data})`);
     }
     if (A.fotos && A.fotos.email && A.fotos.email.erro) L.push("", `⚠️ Não consegui ler o e-mail das notas: ${A.fotos.email.erro}`);
     if (A.fotos && A.fotos.recebidas === 0) {
