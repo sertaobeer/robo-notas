@@ -860,6 +860,20 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   return res;
 }
  
+// compara nome de fornecedor (ignora acento/maiúscula/pontuação); sem nome de um dos lados, não bloqueia
+// (mantém o comportamento antigo pra não travar quando a foto não leu o fornecedor)
+function normNomeFornecedor(s) {
+  return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .toUpperCase().replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+}
+function mesmoFornecedor(a, b) {
+  const na = normNomeFornecedor(a), nb = normNomeFornecedor(b);
+  if (!na || !nb) return true;
+  if (na.includes(nb) || nb.includes(na)) return true;
+  const wa = new Set(na.split(" ").filter((w) => w.length >= 4));
+  return nb.split(" ").filter((w) => w.length >= 4).some((w) => wa.has(w));
+}
+
 async function lerLancadas(nav, foto, numeroNota = "") {
   await abrirNotasFiscais(nav, foto);
  
@@ -1552,7 +1566,7 @@ export async function lerManifestacao() {
           const numX = String(parseInt(x.numero, 10));
           if (nums.has(numX) || x.xml) { filaChecada.push(x); continue; }
           const ja = await lerLancadas(nav, foto, x.numero).catch(() => null);
-          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === numX);
+          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === numX && mesmoFornecedor(y.remetente, x.fornecedor));
           if (achou) { auto.jaLancadas++; continue; }
           filaChecada.push(x); // não achou em "NF-e importar" nem lançada: mantém na fila
         }
@@ -1562,7 +1576,7 @@ export async function lerManifestacao() {
       auto.conferidas = 0;
       for (const v of verificar.slice(0, 15)) {
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
-        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)));
+        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
         if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
         if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
       }
@@ -1573,7 +1587,7 @@ export async function lerManifestacao() {
         try {
           // proteção contra lançar duas vezes: se já existe nota lançada com esse número, não lança
           const ja = await lerLancadas(nav, foto, item.numero).catch(() => null);
-          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(item.numero, 10)));
+          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(item.numero, 10)) && mesmoFornecedor(y.remetente, item.fornecedor));
           if (achou) {
             auto.resultados.push({ nota: item.numero, fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
             continue;
