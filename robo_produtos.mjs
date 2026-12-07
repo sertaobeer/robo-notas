@@ -42,7 +42,70 @@ async function buscarIfood() {
 }
 
 const lerJson = (f, padrao) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return padrao; } };
-const csv = (linhas) => linhas.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
+const csv = (linhas) => "\ufeff" + linhas.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+const simNao = (v) => (v === true ? "Ligado" : v === false ? "Desligado" : "?");
+const certeza = (p) => (p.como !== "nome" ? (p.como === "EAN" ? "Certa (EAN)" : "Certa (manual)") : p.nota >= 0.85 ? "Alta" : p.nota >= 0.7 ? "Média" : "Baixa");
+const ordemCerteza = (p) => (p.como !== "nome" ? 9 : p.nota);
+const porNome = (a, b) => String(a.ze.nome).localeCompare(String(b.ze.nome), "pt-BR");
+
+// um arquivo só: relatorio-produtos.xlsx, com abas (se faltar o leitor de Excel, gera os .csv que o Excel abre)
+async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, ze, ifood, quandoIfoodIso }) {
+  const vigiados = pares.filter((p) => p.ze.ativo || (p.grupo || [p.ifood]).some((f) => f.ativo));
+  const outros = (p) => (p.grupo || []).length > 1 ? ` (+${p.grupo.length - 1} parecido${p.grupo.length > 2 ? "s" : ""} no iFood)` : "";
+  const abas = [
+    ["Resumo", [
+      ["Robô dos produtos Zé × iFood", ""],
+      ["Rodada", hora(new Date().toISOString())],
+      ["Lista do iFood usada", quandoIfoodIso ? hora(quandoIfoodIso) : "—"],
+      ["Produtos no Zé", `${ze.length} (${ze.filter((x) => x.ativo).length} ligados)`],
+      ["Produtos no iFood", `${ifood.length} (${ifood.filter((x) => x.ativo).length} ligados)`],
+      ["Produtos do Zé ligados a um do iFood", pares.length],
+      ["Diferenças para arrumar", ligadoZe.length + ligadoIfood.length],
+      ["   Ligado no Zé e desligado no iFood", ligadoZe.length],
+      ["   Desligado no Zé e ligado no iFood", ligadoIfood.length],
+      ["Ligados no Zé que o robô não achou no iFood", semPar.filter((s) => s.ze.ativo).length],
+      ["", ""],
+      ["O que tem em cada aba", ""],
+      ["1 Arrumar agora", "Produtos ligados num app e desligados no outro. Veja qual está certo e deixe igual nos dois."],
+      ["2 Conferir pares", "Como o robô ligou os produtos que estão à venda. Se a certeza for Baixa e o par estiver errado, avise para corrigir."],
+      ["3 Zé sem par no iFood", "Ligados no Zé que o robô não achou no iFood (o robô não vigia estes). Se existir no iFood, avise para ligar à mão."],
+      ["4 Todos os pares", "Lista completa, só para consulta."],
+    ]],
+    ["1 Arrumar agora", [
+      ["Situação", "Produto no Zé", "Produto no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...ligadoZe].sort(porNome).map((p) => ["Ligado no Zé, DESLIGADO no iFood", p.ze.nome, p.ifood.nome + outros(p), certeza(p), p.ze.id, p.ifood.ean]),
+      ...[...ligadoIfood].sort(porNome).map((p) => ["Desligado no Zé, LIGADO no iFood", p.ze.nome, p.ifood.nome, certeza(p), p.ze.id, p.ifood.ean]),
+    ]],
+    ["2 Conferir pares", [
+      ["Produto no Zé", "Produto no iFood", "No Zé", "No iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...vigiados].sort((a, b) => ordemCerteza(a) - ordemCerteza(b) || porNome(a, b)).map((p) => [p.ze.nome, p.ifood.nome + outros(p), simNao(p.ze.ativo), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
+    ]],
+    ["3 Zé sem par no iFood", [
+      ["Produto no Zé (ligado)", "Mais parecido no iFood", "EAN do parecido", "Código no Zé"],
+      ...semPar.filter((s) => s.ze.ativo).sort(porNome).map((s) => [s.ze.nome, s.palpite?.nome || "—", s.palpite?.ean || "", s.ze.id]),
+    ]],
+    ["4 Todos os pares", [
+      ["Produto no Zé", "Produto no iFood", "No Zé", "No iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...pares].sort(porNome).map((p) => [p.ze.nome, p.ifood.nome + outros(p), simNao(p.ze.ativo), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
+    ]],
+  ];
+  try {
+    const XLSX = (await import("xlsx")).default;
+    const wb = XLSX.utils.book_new();
+    for (const [nome, linhas] of abas) {
+      const ws = XLSX.utils.aoa_to_sheet(linhas);
+      const larg = linhas[0].map((_, c) => Math.min(70, Math.max(10, ...linhas.map((l) => String(l[c] ?? "").length + 2))));
+      ws["!cols"] = larg.map((w) => ({ wch: w }));
+      if (nome !== "Resumo" && linhas.length > 1) ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: linhas.length - 1, c: linhas[0].length - 1 } }) };
+      XLSX.utils.book_append_sheet(wb, ws, nome);
+    }
+    XLSX.writeFile(wb, `${DIR}/relatorio-produtos.xlsx`);
+    console.log(`Relatório: ${DIR}/relatorio-produtos.xlsx`);
+  } catch (e) {
+    console.log("Sem o leitor de Excel (" + e.message + "); salvei em .csv");
+    abas.forEach(([nome, linhas]) => fs.writeFileSync(`${DIR}/${nome.replace(/\s+/g, "-")}.csv`, csv(linhas)));
+  }
+}
 
 // Zé: cada linha é [data-testid=inventory-table-row]; o interruptor é <hexa-v2-toggle data-testid="product-availability-toggle-ID">
 const lerLinhasZe = (page) =>
@@ -104,8 +167,7 @@ async function zeColeta(browser) {
     await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
     await esp(4000);
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
-    if (p <= 2) await foto(page, `ze-pagina-${p}`);
-    if (p === 1) fs.writeFileSync(`${DIR}/ze-pagina-1.html`, await page.content());
+    if (p === 1 && MODO === "teste") await foto(page, `ze-pagina-${p}`);
     const linhas = await lerLinhasZe(page);
     const novas = linhas.filter((l) => !vistos.has(l.id));
     novas.forEach((l) => vistos.add(l.id));
@@ -146,7 +208,7 @@ try {
 
   const browser = await chromium.launch({ headless: true });
   let ze;
-  try { ze = (await zeColeta(browser)).map((l) => ({ ...l, texto: limpa(l.texto) })); }
+  try { ze = (await zeColeta(browser)).map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) })); }
   finally { await browser.close(); }
   if (!ze.length) throw new Error("Zé: não li nenhum produto (a página do estoque mudou?)");
   const zeSemEstado = ze.filter((x) => x.ativo == null).length;
@@ -159,9 +221,7 @@ try {
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
 
   // relatórios (ficam no "Artifacts" da rodada, no GitHub)
-  fs.writeFileSync(`${DIR}/diferencas.csv`, csv([["situação", "produto no Zé", "id Zé", "produto no iFood", "EAN iFood", "ligado por"], ...ligadoZe.map((p) => ["LIGADO no Zé, DESLIGADO no iFood", p.ze.nome, p.ze.id, p.ifood.nome, p.ifood.ean, p.como + (p.nota ? " " + p.nota : "")]), ...ligadoIfood.map((p) => ["DESLIGADO no Zé, LIGADO no iFood", p.ze.nome, p.ze.id, p.ifood.nome, p.ifood.ean, p.como + (p.nota ? " " + p.nota : "")])]));
-  fs.writeFileSync(`${DIR}/pares.csv`, csv([["produto no Zé", "id Zé", "Zé ligado", "produto no iFood", "EAN iFood", "iFood ligado", "ligado por", "nota"], ...pares.map((p) => [p.ze.nome, p.ze.id, p.ze.ativo ? "sim" : "não", p.ifood.nome, p.ifood.ean, p.ifood.ativo ? "sim" : "não", p.como, p.nota ?? ""])]));
-  fs.writeFileSync(`${DIR}/sem-par.csv`, csv([["produto no Zé", "id Zé", "Zé ligado", "palpite no iFood", "EAN do palpite", "nota", "obs"], ...semPar.map((s) => [s.ze.nome, s.ze.id, s.ze.ativo ? "sim" : "não", s.palpite?.nome, s.palpite?.ean, s.palpite?.nota, s.palpite?.obs])]));
+  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, ze, ifood, quandoIfoodIso });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
   // aviso: diferenças novas na hora; as que continuam, de novo a cada REPETIR_HORAS
@@ -174,8 +234,7 @@ try {
   memoria.abertas = abertas;
   const lembrar = atuais.size > 0 && podeAvisar("lembrete");
   if (novas.length || lembrar) {
-    const igual = (a, b) => String(a).toLowerCase().replace(/\s+/g, " ").trim() === String(b).toLowerCase().replace(/\s+/g, " ").trim();
-    const linha = (p) => `• ${p.ze.nome}${igual(p.ze.nome, p.ifood.nome) ? "" : `  _(no iFood: ${p.ifood.nome})_`}`;
+    const linha = (p) => `• ${p.ze.nome}`;
     const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length}):\n${lista.slice(0, 25).map(linha).join("\n")}${lista.length > 25 ? `\n…e mais ${lista.length - 25}` : ""}\n` : "");
     const soNovas = !lembrar;
     const fZe = soNovas ? ligadoZe.filter((p) => novas.includes(chave(p))) : ligadoZe;
