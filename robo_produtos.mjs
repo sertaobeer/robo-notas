@@ -127,12 +127,16 @@ let falhou = false;
 try {
   // iFood primeiro (é rápido): se a lista estiver velha, nem vale a pena ler o Zé
   const dados = await buscarIfood();
+  // vale a leitura MAIS NOVA: a lista "Em venda" (de 30 em 30 min) ou o catálogo inteiro (que também traz o ligado/desligado)
   const quandoAtivos = dados.ativos?.quando ? Date.parse(dados.ativos.quando) : 0;
-  const idadeMin = quandoAtivos ? Math.round((agoraMs - quandoAtivos) / 60000) : Infinity;
-  console.log(`iFood no site: Em venda ${dados.ativos ? dados.ativos.total + " (" + hora(dados.ativos.quando) + ", há " + idadeMin + " min)" : "nunca chegou"} · catálogo inteiro ${dados.todos ? dados.todos.total + " (" + hora(dados.todos.quando) + ")" : "nunca chegou"}`);
+  const quandoTodos = dados.todos?.quando ? Date.parse(dados.todos.quando) : 0;
+  const quandoIfood = Math.max(quandoAtivos, quandoTodos);
+  const idadeMin = quandoIfood ? Math.round((agoraMs - quandoIfood) / 60000) : Infinity;
+  const quandoIfoodIso = quandoIfood ? new Date(quandoIfood).toISOString() : null;
+  console.log(`iFood no site: Em venda ${dados.ativos ? dados.ativos.total + " (" + hora(dados.ativos.quando) + ")" : "nunca chegou"} · catálogo inteiro ${dados.todos ? dados.todos.total + " (" + hora(dados.todos.quando) + ")" : "nunca chegou"} · uso a leitura de ${quandoIfoodIso ? hora(quandoIfoodIso) + ", há " + idadeMin + " min (" + (quandoTodos >= quandoAtivos ? "catálogo inteiro" : "Em venda") + ")" : "—"}`);
   if (dados.erro) console.log("Último erro da extensão:", dados.erro.quando, dados.erro.texto);
   if (idadeMin > IFOOD_VELHO_MIN) {
-    const motivo = dados.erro ? `A extensão avisou: ${dados.erro.texto}` : !dados.ativos ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(dados.ativos.quando)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
+    const motivo = dados.erro ? `A extensão avisou: ${dados.erro.texto}` : !quandoIfood ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(quandoIfoodIso)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
     if (podeAvisar("ifood-velho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ Não consegui comparar agora: a lista do iFood está desatualizada.\n${motivo}`); marcouAviso("ifood-velho"); }
     throw new Error("lista do iFood desatualizada: " + motivo);
   }
@@ -179,7 +183,7 @@ try {
     const texto = `🍺 *Produtos Zé × iFood*${soNovas ? " – diferença nova" : ` – ${atuais.size} diferença(s)`}\n` +
       bloco("🟢 *LIGADO no Zé* e DESLIGADO no iFood", fZe) +
       bloco("🔴 *DESLIGADO no Zé* e LIGADO no iFood", fIf) +
-      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(dados.ativos.quando).slice(-5)})`;
+      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(quandoIfoodIso).slice(-5)})`;
     await enviarWhatsApp(texto);
     if (lembrar) marcouAviso("lembrete");
   } else console.log(atuais.size ? "Nada novo para avisar (as diferenças já foram avisadas)." : "Tudo igual nos dois apps. ✅");

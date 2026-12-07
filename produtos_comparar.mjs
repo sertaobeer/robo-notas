@@ -106,9 +106,12 @@ export function divergencias(pares) {
 
 // junta o catálogo inteiro (lido 1x por dia) com a lista "Em venda" (lida de 30 em 30 min):
 // quem está na lista Em venda = ligado; quem está só no catálogo = desligado
+// Se o catálogo inteiro for mais novo que a lista "Em venda", vale o ligado/desligado que veio nele.
 export function montarIfood(dados) {
-  const ativos = dados.ativos?.itens || [];
+  const t = (x) => (x?.quando ? Date.parse(x.quando) || 0 : 0);
   const todos = dados.todos?.itens || [];
+  if (todos.length && t(dados.todos) >= t(dados.ativos)) return todos.map((x) => ({ ...x }));
+  const ativos = dados.ativos?.itens || [];
   const ligados = new Set(ativos.map((x) => x.id));
   const mapa = new Map();
   for (const x of todos) mapa.set(x.id, { ...x, ativo: ligados.has(x.id) });
