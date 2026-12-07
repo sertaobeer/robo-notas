@@ -1,55 +1,88 @@
 // Liga cada produto do Zé ao mesmo produto do iFood e acha os que estão ligados num app e desligados no outro.
 // Ordem da ligação: 1) vínculo escrito à mão em produtos-vinculos.json  2) mesmo EAN  3) nome parecido
 // (mesmas palavras, mesmo tamanho – 350ml, 1l, 2kg – e mesma quantidade no pacote).
+// Na dúvida, NÃO avisa: é melhor deixar passar um do que encher o WhatsApp de aviso errado.
 // Não acessa nada: só recebe as listas e devolve o resultado.
 
 const semAcento = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 export const eanLimpo = (e) => { const d = String(e || "").replace(/\D/g, "").replace(/^0+/, ""); return d.length >= 7 ? d : ""; };
 
-const PARADAS = new Set("de da do das dos com e em para p c s sem un und unid unidade unidades garrafa descartavel".split(" "));
-const SINONIMOS = { lt: "lata", latas: "lata", ln: "longneck", long: "longneck", neck: "", gfa: "garrafa", gf: "garrafa", cerv: "cerveja", refri: "refrigerante", refrig: "refrigerante", pct: "pacote", pc: "pacote", cx: "caixa", fardo: "pacote", pack: "pacote", zero: "zero", s: "" };
+const PARADAS = new Set("de da do das dos com e em para p c s sem o a un und unid unidade unidades descartavel".split(" "));
+const SINONIMOS = { lt: "lata", latas: "lata", ln: "longneck", long: "longneck", neck: "", gfa: "garrafa", gf: "garrafa", cerv: "cerveja", refri: "refrigerante", refrig: "refrigerante", pct: "pacote", pc: "pacote", cx: "caixa", fardo: "pacote", pack: "pacote", s: "", aguardente: "cachaca", rose: "rose", lays: "lays", lay: "lays" };
+// palavras que só dizem o TIPO ou a embalagem (o iFood costuma pôr, o Zé não): valem pouco na comparação
+const GENERICAS = new Set(("cerveja cervejas nacional importado importada lata sleek garrafa pet vidro longneck refrigerante salgadinho bebida mista isotonico energetico " +
+  "energy drink vinho chileno chilena argentino argentina portugues portuguesa bras chi arg mex por embalagem pacote caixa sabor drops bala goma mascar chiclete " +
+  "mineral pronto beber uht lactea envelhecido aperitivo composto tradicional frito frita vegetal filtrado " +
+  "saco elma chips puro malte economico unidade litro barra tablete destilado escoces blended edition mestre premium").split(" "));
+// palavras que, se um nome tem uma e o outro tem OUTRA do mesmo grupo, são produtos diferentes
+const CONFLITOS = [
+  ["vodka", "gin", "whisky", "rum", "cachaca", "licor", "conhaque", "tequila", "vinho", "espumante", "cerveja", "refrigerante", "suco", "agua", "energetico", "isotonico", "chocolate", "salgadinho", "batata", "biscoito", "cookie", "bombom", "bala", "sorvete", "picole", "iogurte", "queijo"],
+  ["tinto", "branco", "rose"],
+  ["comgaz", "semgaz"],
+];
+const TIPOS = new Set(CONFLITOS[0]);
+// palavras que mudam o produto mesmo sozinhas: se só um dos nomes tem, são produtos diferentes
+const VARIANTES = ["zero", "semalcool", "malzbier", "frisante", "suave", "seco", "brut", "demi", "ipa", "weiss", "stout", "light", "black", "twist", "ultra", "duplo", "chopp", "extra", "pink", "puro", "blue", "purple", "fire", "honey", "apple", "sweet", "gold", "prata", "ouro", "verde", "ice", "mini",
+  // sabores
+  "limao", "laranja", "uva", "morango", "melancia", "cereja", "menta", "mentol", "hortela", "churrasco", "cebola", "queijo", "maca", "maracuja", "melao", "amora", "pitaya", "coco", "mel", "cream",
+  "pessego", "abacaxi", "manga", "framboesa", "raspberry", "tropical", "frutas", "fruit", "baunilha", "caramelo", "bacon", "pimenta", "requeijao", "tangerina", "mix", "citrus", "acai", "kiwi", "pera", "tutti"];
+// uvas do vinho: se cada nome tem uma uva que o outro não tem, são vinhos diferentes
+const UVAS = ["cabernet", "sauvignon", "blanc", "merlot", "carmenere", "malbec", "chardonnay", "syrah", "shiraz", "viognier", "pinot", "noir", "grigio", "moscatel", "tannat", "tempranillo", "torrontes", "torronte", "riesling", "bonarda", "lambrusco", "pedro", "jimenez"];
+function conflita(A, B) {
+  for (const g of CONFLITOS) {
+    const a = g.filter((p) => A.has(p)), b = g.filter((p) => B.has(p));
+    if (a.length && b.length && !a.some((p) => b.includes(p))) return true;
+  }
+  for (const v of VARIANTES) if (A.has(v) !== B.has(v)) return true;
+  if (UVAS.some((u) => A.has(u) && !B.has(u)) && UVAS.some((u) => B.has(u) && !A.has(u))) return true;
+  return false;
+}
 
 // separa o nome em: palavras, tamanho (em ml ou g) e quantidade no pacote
 export function analisarNome(nome) {
-  let t = semAcento(nome).replace(/(\d),(\d)/g, "$1.$2").replace(/[^a-z0-9. ]+/g, " ");
+  let t = semAcento(nome).replace(/['’`´]/g, "").replace(/(\d),(\d)/g, "$1.$2").replace(/[^a-z0-9. ]+/g, " ");
   let tamanho = null, qtd = 1;
   // tamanhos: 350ml, 1l, 1.5 l, 2 litros, 600 g, 1kg
   t = t.replace(/(\d+(?:\.\d+)?)\s*(ml|l|lt|lts|litro|litros|g|gr|grs|kg)\b/g, (_, n, u) => {
     const v = Number(n);
     const val = /^(l|lt|lts|litro|litros)$/.test(u) ? v * 1000 : u === "kg" ? v * 1000 : v;
     const tipo = /^(g|gr|grs|kg)$/.test(u) ? "g" : "ml";
-    if (!tamanho) tamanho = Math.round(val) + tipo;
+    tamanho = Math.round(val) + tipo; // vale o ÚLTIMO tamanho do nome (ex.: "Iogurte 15g de proteína 250ml" = 250ml)
     return " ";
   });
   // quantidade: "c/12", "com 12", "12 unidades", "pack 6", "12x", "x12", "cx 12", "12 latas"
   const pq = t.match(/\b(?:c|com|pack|pacote|cx|caixa|fardo|kit|x)\s*\/?\s*(\d{1,3})\b/) || t.match(/\b(\d{1,3})\s*(?:x|un|und|unid|unidades|latas|garrafas|long ?necks?)\b/);
   if (pq && Number(pq[1]) > 1 && Number(pq[1]) <= 48) { qtd = Number(pq[1]); t = t.replace(pq[0], " "); }
   // "com gás" × "sem gás", "sem álcool", "sem açúcar" mudam o produto: viram uma palavra só
-  t = t.replace(/\b(com|sem)\s+(gas|alcool|acucar|lactose|gluten)\b/g, "$1$2");
-  t = t.replace(/\bsemacucar\b|\bdiet\b/g, "zero");
-  const palavras = t.split(/\s+/).map((p) => (p in SINONIMOS ? SINONIMOS[p] : p)).filter((p) => p && !PARADAS.has(p) && !/^\d+(\.\d+)?$/.test(p) && p.length > 1);
+  t = t.replace(/\b(com|sem)\s+(gas|alcool|acucar|lactose|gluten)\b/g, "$1$2").replace(/\b(com|sem)gas\b/g, "$1gaz");
+  t = t.replace(/\bsemacucar\b|\bdiet\b|\bsugarfree\b/g, "zero").replace(/\bsugar\s+free\b/g, "zero");
+  // números que sobraram (ex.: "12 anos", "Beefeater 24", "51") fazem parte do nome e contam
+  const palavras = t.split(/\s+/).map((p) => (p.length > 4 && /[^s]s$/.test(p) ? p.slice(0, -1) : p)).map((p) => (p in SINONIMOS ? SINONIMOS[p] : p)).filter((p) => p && !PARADAS.has(p) && p !== "." && (p.length > 1 || /\d/.test(p)));
   return { palavras: [...new Set(palavras)], tamanho, qtd };
 }
 
+// nota de 0 a 1: palavras em comum, com desconto forte para palavra que só o Zé tem (é outro sabor/versão)
+// e desconto menor para palavra que só o iFood tem (o iFood descreve mais: "Cerveja", "Lata", "Elma Chips"…)
+const PESO_SO_ZE = 1.5; // palavra que só o Zé tem pesa mais (costuma ser a marca ou o sabor)
 function nota(a, b, peso) {
   if (a.tamanho && b.tamanho && a.tamanho !== b.tamanho) return 0;
   if (a.qtd !== b.qtd) return 0;
-  const B = new Set(b.palavras);
-  let comum = 0, total = 0;
-  const todas = new Set([...a.palavras, ...b.palavras]);
-  for (const p of todas) {
-    const w = peso(p);
-    total += w;
-    if (B.has(p) && a.palavras.includes(p)) comum += w;
-  }
-  let s = total ? comum / total : 0;
+  const A = new Set(a.palavras), B = new Set(b.palavras);
+  if (conflita(A, B)) return 0;
+  let comum = 0, soA = 0, soB = 0;
+  for (const p of A) { const w = peso(p); if (B.has(p)) comum += w; else soA += w; }
+  for (const p of B) if (!A.has(p)) soB += peso(p);
+  if (!comum) return 0;
+  let s = comum / (comum + PESO_SO_ZE * soA + 0.5 * soB);
   if (!a.tamanho !== !b.tamanho) s *= 0.85; // um tem tamanho e o outro não
   return s;
 }
 
 // zeLista: [{id, nome, ean, ativo}] · ifoodLista: [{id, nome, ean, ativo}] · vinculos: conteúdo de produtos-vinculos.json
+// Cada produto do Zé fica ligado a um GRUPO do iFood: o melhor parecido e os quase iguais a ele (o iFood às vezes tem
+// o mesmo produto cadastrado 2 vezes). Para o iFood, o produto está ligado se QUALQUER um do grupo estiver ligado.
 export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
-  const LIMITE = opc.limite ?? 0.6, FOLGA = opc.folga ?? 0.08;
+  const LIMITE = opc.limite ?? 0.6, FOLGA = opc.folga ?? 0.06;
   const manual = vinculos.vinculos || {};
   const ignorar = new Set((vinculos.ignorar || []).map(String));
   const porEan = new Map(), porId = new Map();
@@ -58,48 +91,54 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
     porId.set(String(f.id), f);
     if (f.ean) porId.set(String(f.ean), f); // aceita o EAN do iFood como está (ex.: SM00201072063)
   }
-  // peso das palavras: as que aparecem em muitos produtos (cerveja, lata…) valem menos
+  // peso das palavras: as que aparecem em muitos produtos valem menos; as que só dizem o tipo valem bem pouco
   const freq = new Map();
   const anIfood = ifoodLista.map((f) => { const a = analisarNome(f.nome); a.palavras.forEach((p) => freq.set(p, (freq.get(p) || 0) + 1)); return a; });
   const N = ifoodLista.length || 1;
-  const peso = (p) => Math.log(1 + N / (1 + (freq.get(p) || 0)));
+  const peso = (p) => Math.log(1 + N / (1 + (freq.get(p) || 0))) * (GENERICAS.has(p) ? 0.15 : TIPOS.has(p) ? 0.3 : 1);
   const indice = new Map();
-  anIfood.forEach((a, i) => a.palavras.forEach((p) => { if (!indice.has(p)) indice.set(p, []); indice.get(p).push(i); }));
+  anIfood.forEach((a, i) => a.palavras.forEach((p) => { if (!GENERICAS.has(p)) { if (!indice.has(p)) indice.set(p, []); indice.get(p).push(i); } }));
 
   const pares = [], semPar = [], ignorados = [];
   for (const z of zeLista) {
     if (ignorar.has(String(z.id)) || ignorar.has(String(z.nome))) { ignorados.push(z); continue; }
     const m = manual[String(z.id)] ?? manual[String(z.nome)];
     if (m === null || m === "") { ignorados.push(z); continue; }
-    if (m) { const f = porId.get(String(m)) || porEan.get(eanLimpo(m)); if (f) { pares.push({ ze: z, ifood: f, como: "vínculo manual" }); continue; } }
+    if (m) {
+      const lista = (Array.isArray(m) ? m : [m]).map((v) => porId.get(String(v)) || porEan.get(eanLimpo(v))).filter(Boolean);
+      if (lista.length) { pares.push({ ze: z, ifood: lista[0], grupo: lista, como: "vínculo manual" }); continue; }
+    }
     const e = eanLimpo(z.ean);
-    if (e && porEan.has(e)) { pares.push({ ze: z, ifood: porEan.get(e), como: "EAN" }); continue; }
+    if (e && porEan.has(e)) { const f = porEan.get(e); pares.push({ ze: z, ifood: f, grupo: [f], como: "EAN" }); continue; }
     const a = analisarNome(z.nome);
     const cand = new Set();
     a.palavras.forEach((p) => (indice.get(p) || []).forEach((i) => cand.add(i)));
-    let melhor = null, seg = 0;
-    for (const i of cand) {
-      const s = nota(a, anIfood[i], peso);
-      if (!melhor || s > melhor.s) { if (melhor) seg = Math.max(seg, melhor.s); melhor = { i, s }; } else seg = Math.max(seg, s);
-    }
-    if (melhor && melhor.s >= LIMITE && melhor.s - seg >= FOLGA) pares.push({ ze: z, ifood: ifoodLista[melhor.i], como: "nome", nota: Math.round(melhor.s * 100) / 100 });
-    else semPar.push({ ze: z, palpite: melhor ? { nome: ifoodLista[melhor.i].nome, ean: ifoodLista[melhor.i].ean, nota: Math.round(melhor.s * 100) / 100 } : null });
+    const notas = [...cand].map((i) => ({ i, s: nota(a, anIfood[i], peso) })).filter((x) => x.s > 0).sort((x, y) => y.s - x.s);
+    const melhor = notas[0];
+    if (melhor && melhor.s >= LIMITE) {
+      const grupo = notas.filter((x) => x.s >= LIMITE && x.s >= melhor.s - FOLGA).slice(0, 4).map((x) => ifoodLista[x.i]);
+      pares.push({ ze: z, ifood: ifoodLista[melhor.i], grupo, como: "nome", nota: Math.round(melhor.s * 100) / 100 });
+    } else semPar.push({ ze: z, palpite: melhor ? { nome: ifoodLista[melhor.i].nome, ean: ifoodLista[melhor.i].ean, nota: Math.round(melhor.s * 100) / 100 } : null });
   }
-  // o mesmo produto do iFood ligado a dois do Zé: fica só o de ligação mais forte (EAN/manual vencem nome)
-  const forca = (p) => (p.como === "nome" ? p.nota : 2);
-  const dono = new Map();
-  for (const p of pares) { const k = p.ifood.id; if (!dono.has(k) || forca(p) > forca(dono.get(k))) dono.set(k, p); }
-  const final = [];
-  for (const p of pares) { if (dono.get(p.ifood.id) === p) final.push(p); else semPar.push({ ze: p.ze, palpite: { nome: p.ifood.nome, ean: p.ifood.ean, nota: p.nota, obs: "outro produto do Zé ficou com este" } }); }
-  return { pares: final, semPar, ignorados };
+  return { pares, semPar, ignorados };
 }
 
+// ligadoZe: ligado no Zé e nenhum do grupo ligado no iFood
+// ligadoIfood: produto ligado no iFood cujos pares no Zé estão TODOS desligados
 export function divergencias(pares) {
   const ligadoZe = [], ligadoIfood = [];
+  const zePorIfood = new Map();
+  for (const p of pares) for (const f of p.grupo || [p.ifood]) { if (!zePorIfood.has(f.id)) zePorIfood.set(f.id, { f, ps: [] }); zePorIfood.get(f.id).ps.push(p); }
   for (const p of pares) {
-    if (p.ze.ativo == null || p.ifood.ativo == null) continue;
-    if (p.ze.ativo && !p.ifood.ativo) ligadoZe.push(p);
-    else if (!p.ze.ativo && p.ifood.ativo) ligadoIfood.push(p);
+    const g = p.grupo || [p.ifood];
+    if (p.ze.ativo === true && g.every((f) => f.ativo === false)) ligadoZe.push(p);
+  }
+  for (const { f, ps } of zePorIfood.values()) {
+    if (f.ativo !== true) continue;
+    if (ps.every((p) => p.ze.ativo === false)) {
+      const p = ps.find((q) => q.ifood.id === f.id) || ps[0];
+      ligadoIfood.push({ ...p, ifood: f });
+    }
   }
   return { ligadoZe, ligadoIfood };
 }
