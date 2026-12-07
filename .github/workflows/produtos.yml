@@ -45,7 +45,7 @@ jobs:
           key: playwright-1.49.1-ubuntu-24.04
       - name: Instalar o navegador
         run: |
-          npm install --no-save playwright@1.49.1 xlsx@0.18.5
+          npm install --no-save playwright@1.49.1 exceljs@4.4.0
           npx playwright install --with-deps chromium
 
       - name: Comparar os produtos
