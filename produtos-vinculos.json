@@ -1,0 +1,5 @@
+{
+  "_como_usar": "Só preencha se o robô ligar errado ou não achar o par. Em 'vinculos', a chave é o id do produto no Zé (coluna 'id Zé' do relatório) e o valor é o EAN do produto no iFood. Em 'ignorar', ponha ids do Zé que não existem no iFood (ex.: combos). Exemplo: \"vinculos\": { \"123456\": \"7896045505876\" }",
+  "vinculos": {},
+  "ignorar": []
+}

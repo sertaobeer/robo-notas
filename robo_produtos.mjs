@@ -1,38 +1,48 @@
-// Coletor de produtos (SÓ LÊ): lista os produtos do Zé e do iFood e salva em diagnostico-produtos/.
-// Não liga nem desliga nada.
+// Robô dos produtos Zé × iFood (SÓ LÊ: não liga nem desliga nada em nenhum dos dois).
+// 1) Entra no portal do Zé (seu.ze.delivery) e lê todos os produtos com o interruptor ligado/desligado.
+// 2) Busca no site da conferência a lista do iFood, que a extensão "Sertão Beer - Ler produtos do iFood"
+//    lê sozinha no navegador da loja (já logado) e manda para lá. Assim o robô nunca precisa entrar no iFood
+//    (o login do iFood pede código no e-mail e tem teste anti-robô).
+// 3) Liga cada produto do Zé ao do iFood (vínculo manual → EAN → nome parecido) e avisa no WhatsApp os que
+//    estão ligados num app e desligados no outro.
+// Segredos: ZE_USUARIO, ZE_SENHA, ROBO_TOKEN, API_URL, API_TOKEN, LEMBRETE_ID (opcional: PRODUTOS_DESTINO_ID)
+// Variável: SITE_URL · Modo (variável MODO): valer = avisa no WhatsApp · teste = só gera o relatório
 import { chromium } from "playwright";
 import fs from "node:fs";
-import zlib from "node:zlib";
+import { ligarProdutos, divergencias, montarIfood } from "./produtos_comparar.mjs";
 const env = process.env;
 const BASE = (env.ZE_URL || "https://seu.ze.delivery").replace(/\/+$/, "");
 const DIR = "diagnostico-produtos";
+const MEM = "dados-produtos"; // memória entre as rodadas (guardada pelo GitHub em cache)
+const MODO = (env.MODO || "valer").trim();
+const IFOOD_VELHO_MIN = Number(env.IFOOD_VELHO_MIN || 75); // lista "Em venda" mais velha que isso não serve para comparar
+const REPETIR_H = Number(env.REPETIR_HORAS || 3); // de quanto em quanto tempo lembrar de novo as diferenças que continuam
 fs.mkdirSync(DIR, { recursive: true });
+fs.mkdirSync(MEM, { recursive: true });
 const esp = (ms) => new Promise((r) => setTimeout(r, ms));
-const limpa = (t) => String(t || "").replace(/[    ​]/g, " ").replace(/[ \t]+/g, " ").trim();
+const limpa = (t) => String(t || "").replace(/[\u00a0\u2007\u202f\u200b]/g, " ").replace(/[ \t]+/g, " ").trim();
+const hora = (iso) => new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 
-// acha cada interruptor (ligado/desligado) e sobe até a linha do produto
-const lerLinhas = (page) =>
-  page.evaluate(() => {
-    const sw = [...document.querySelectorAll('input[type=checkbox], [role=switch], [aria-checked]')];
-    const out = [];
-    const vistos = new Set();
-    for (const s of sw) {
-      let el = s, linha = null;
-      for (let i = 0; i < 8 && el && el.parentElement; i++) {
-        el = el.parentElement;
-        const t = (el.innerText || "").trim();
-        if (t.length > 15 && /R\$/.test(t)) { linha = el; break; }
-      }
-      if (!linha) continue;
-      const texto = linha.innerText.trim();
-      if (vistos.has(texto)) continue;
-      vistos.add(texto);
-      const ativo = s.checked === true || s.getAttribute("aria-checked") === "true" || s.getAttribute("data-state") === "checked";
-      out.push({ texto, ativo, html: out.length < 3 ? linha.outerHTML.slice(0, 3000) : undefined });
-    }
-    return out;
-  });
+async function enviarWhatsApp(texto) {
+  const base = String(env.API_URL || "").trim().replace(/\/+$/, "");
+  const para = env.PRODUTOS_DESTINO_ID || env.LEMBRETE_ID;
+  if (MODO !== "valer") { console.log("(modo teste: não mando no WhatsApp)\n" + texto); return; }
+  if (!base || !env.API_TOKEN || !para) { console.log("WhatsApp não configurado (API_URL/API_TOKEN/LEMBRETE_ID)\n" + texto); return; }
+  const r = await fetch(`${base}/sendMessage/${env.API_TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: para, message: texto }) }).catch((e) => ({ ok: false, status: e.message }));
+  if (!r.ok) console.error("WhatsApp falhou:", r.status);
+}
 
+async function buscarIfood() {
+  const url = String(env.SITE_URL || "").replace(/\/+$/, "");
+  if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL (variável) ou ROBO_TOKEN (segredo)");
+  const r = await fetch(url + "/api/robo/ifood", { headers: { "x-robo-token": env.ROBO_TOKEN } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`o site respondeu ${r.status} ao pedir a lista do iFood: ${j.erro || ""}`);
+  return j;
+}
+
+const lerJson = (f, padrao) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return padrao; } };
+const csv = (linhas) => linhas.map((l) => l.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(";")).join("\n");
 
 // Zé: cada linha é [data-testid=inventory-table-row]; o interruptor é <hexa-v2-toggle data-testid="product-availability-toggle-ID">
 const lerLinhasZe = (page) =>
@@ -63,6 +73,8 @@ const lerLinhasZe = (page) =>
       const nome = row.querySelector("img")?.alt || "";
       out.push({
         id, nome, ativo: estadoToggle(t), texto: (row.innerText || "").trim() || nome,
+        // EAN, se o Zé mostrar na linha (número de 8, 12, 13 ou 14 dígitos)
+        ean: (((row.innerText || "").match(/\b(\d{13}|\d{14}|\d{12}|\d{8})\b/) || [])[1] || ""),
         debug: i < 3 ? { toggleHtml: t.outerHTML, shadow: t.shadowRoot ? t.shadowRoot.innerHTML.slice(0, 1500) : null, props: { checked: t.checked, value: t.value } } : undefined,
       });
     });
@@ -70,26 +82,10 @@ const lerLinhasZe = (page) =>
   });
 
 
-// iFood: cada produto é <tr data-testid="product-row-UUID">; o interruptor "Em venda" é o ÚLTIMO input checkbox da linha
-// (o primeiro, name="select-products", é só a caixinha de seleção).
-const lerLinhasIfood = (page) =>
-  page.evaluate(() => {
-    const out = [];
-    document.querySelectorAll('tr[data-testid^="product-row-"]').forEach((tr, i) => {
-      const id = tr.getAttribute("data-testid").replace("product-row-", "");
-      const nome = (tr.querySelector("a")?.innerText || "").trim();
-      const t = tr.innerText || "";
-      const ean = (t.match(/EAN\s*([A-Za-z0-9]+)/) || [])[1] || "";
-      const preco = (t.match(/R\$\s*([\d.,]+)/) || [])[1] || "";
-      const sw = [...tr.querySelectorAll('input[type=checkbox]')].filter((x) => x.name !== "select-products").pop();
-      out.push({ id, nome, ean, preco, ativo: sw ? sw.checked : null, texto: t.replace(/\s+/g, " ").trim(), debug: i < 2 ? { sw: sw ? sw.outerHTML : null } : undefined });
-    });
-    return out;
-  });
-
 async function foto(page, nome) { await page.screenshot({ path: `${DIR}/${nome}.png`, fullPage: true }).catch(() => {}); }
 
 async function zeColeta(browser) {
+  if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
@@ -104,11 +100,11 @@ async function zeColeta(browser) {
   await esp(2500);
   const todos = [];
   const vistos = new Set();
-  for (let p = 1; p <= 60; p++) {
+  for (let p = 1; p <= 200; p++) {
     await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
     await esp(4000);
     for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
-    await foto(page, `ze-pagina-${p}`);
+    if (p <= 2) await foto(page, `ze-pagina-${p}`);
     if (p === 1) fs.writeFileSync(`${DIR}/ze-pagina-1.html`, await page.content());
     const linhas = await lerLinhasZe(page);
     const novas = linhas.filter((l) => !vistos.has(l.id));
@@ -121,118 +117,79 @@ async function zeColeta(browser) {
   return todos;
 }
 
-async function ifoodColeta(browser) {
-  const b64 = env.IFOOD_SESSAO || (fs.existsSync("ifood-sessao.json") ? fs.readFileSync("ifood-sessao.json").toString("base64") : "");
-  if (!b64) throw new Error("falta o segredo IFOOD_SESSAO");
-  let bruto = Buffer.from(b64.trim(), "base64");
-  if (bruto[0] === 0x1f && bruto[1] === 0x8b) bruto = zlib.gunzipSync(bruto); // formato reduzido (gzip)
-  const estado = JSON.parse(bruto.toString("utf8"));
-  const ctx = await browser.newContext({ storageState: estado, viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
-  const page = await ctx.newPage();
-  await page.goto("https://portal.ifood.com.br/catalog/items/active", { waitUntil: "domcontentloaded", timeout: 60000 });
-  // espera até 45s: a página passa por "Carregando..." e redirecionamentos antes de mostrar a lista
-  let logado = false, cliqueiAcessar = false;
-  for (let i = 0; i < 45 && !logado; i++) {
-    await esp(1000);
-    logado = (await page.locator('tr[data-testid^="product-row-"], [data-testid="chip-ALL"]').count().catch(() => 0)) > 0;
-    if (!logado && !cliqueiAcessar && /\/login/.test(page.url())) {
-      const bt = page.getByRole("button", { name: /^Acessar$/ }).first();
-      if (await bt.count().catch(() => 0)) { cliqueiAcessar = true; console.log("iFood: tela de entrada; clicando em Acessar (a sessão salva deve entrar sozinha)"); await bt.click({ timeout: 3000 }).catch(() => {}); }
-    }
-  }
-  if (!logado) {
-    await foto(page, "ifood-sessao-expirada");
-    const texto = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
-    fs.writeFileSync(`${DIR}/ifood-sessao-info.json`, JSON.stringify({ url: page.url(), texto, cookies: estado.cookies.map((c) => c.domain + " " + c.name) }, null, 1));
-    throw new Error("iFood: não entrei no catálogo em 45s (endereço: " + page.url() + "). Tela: " + texto);
-  }
-  // fecha avisos/novidades do portal (ex.: "Conheça iFood IA") que cobrem a lista
-  const tiraAvisos = async () => {
-    for (const rot of ["Pular", "Fechar", "Agora não", "Entendi"]) {
-      const bt = page.locator(`button:has-text("${rot}"), a:has-text("${rot}"), [role=button]:has-text("${rot}")`);
-      for (let i = 0; i < (await bt.count()); i++) await bt.nth(i).click({ force: true, timeout: 2000 }).catch(() => {});
-    }
-    // plano B: remove da página qualquer camada de aviso do assistente de IA
-    await page.evaluate(() => {
-      document.querySelectorAll('[data-testid^="partners-ai-chat"]').forEach((e) => { if (/overlay|onboarding/i.test(e.getAttribute("data-testid"))) e.remove(); });
-    }).catch(() => {});
-  };
-  await tiraAvisos();
-  await esp(1500);
-  // padrão: só os produtos "Em venda" (rápido). Com o argumento "completo": todos os produtos (1500+, demora).
-  const completo = process.argv.includes("completo");
-  if (completo) {
-    await page.locator('[data-testid="chip-ALL"] label').first().click({ force: true, timeout: 8000 }).catch(() => {});
-  } else {
-    const soAtivos = async () => {
-      await esp(3500);
-      const l = await lerLinhasIfood(page);
-      return l.length > 0 && l.every((x) => x.ativo === true);
-    };
-    const metodos = [
-      ["clique no texto", () => page.locator('[data-testid="chip-active"] label').first().click({ force: true, timeout: 5000 })],
-      ["clique na caixinha", () => page.locator('[data-testid="chip-active"] [role=checkbox]').first().click({ force: true, timeout: 5000 })],
-      ["marcar o campo", () => page.locator('[data-testid="chip-active"] input').first().check({ force: true, timeout: 5000 })],
-      ["clique pelo código", () => page.evaluate(() => document.querySelector('[data-testid="chip-active"] input')?.click())],
-    ];
-    let ok = false;
-    for (const [nome, fazer] of metodos) {
-      await tiraAvisos();
-      await fazer().catch((e) => console.log("  (" + nome + " falhou: " + String(e.message).split("\n")[0] + ")"));
-      const estados = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-testid^="chip-"] input')].map((i) => [i.value, i.checked]))).catch(() => ({}));
-      console.log(`Filtro: tentei "${nome}" → chips ${JSON.stringify(estados)}`);
-      // se "Todos" ficou marcado junto, desmarca
-      if (estados.ALL) { await page.locator('[data-testid="chip-ALL"] label').first().click({ force: true, timeout: 3000 }).catch(() => {}); }
-      await foto(page, "ifood-filtro-" + nome.replace(/\s/g, "-"));
-      if (await soAtivos()) { ok = true; console.log(`Filtro "Em venda" funcionou com: ${nome}`); break; }
-    }
-    if (!ok) console.log("ATENÇÃO: nenhum jeito de filtrar 'Em venda' funcionou; vou ler a lista como está.");
-  }
-  await esp(3000);
-  await foto(page, "ifood-inicio");
-  fs.writeFileSync(`${DIR}/ifood-pagina.html`, await page.content());
-  const todos = [];
-  const vistos = new Set();
-  const maxPag = process.argv.includes("completo") ? 800 : 60;
-  for (let pag = 1; pag <= maxPag; pag++) {
-    await page.waitForSelector('tr[data-testid^="product-row-"]', { timeout: 20000 }).catch(() => {});
-    const linhas = await lerLinhasIfood(page);
-    const novas = linhas.filter((l) => !vistos.has(l.id));
-    novas.forEach((l) => vistos.add(l.id));
-    todos.push(...novas);
-    if (pag === 1 || pag % 5 === 0) console.log(`iFood página ${pag}: ${linhas.length} linhas, ${novas.length} novas (total ${todos.length})`);
-    const prox = page.locator('[data-testid="page-next"]').first();
-    if (!(await prox.count())) { console.log("iFood: fim (não há botão Próximo)"); break; }
-    if (await prox.isDisabled().catch(() => true)) { console.log(`iFood: fim na página ${pag} (botão Próximo desligado)`); break; }
-    const primeiro = linhas[0]?.id;
-    await tiraAvisos();
-    await prox.evaluate((el) => el.click()).catch(() => {});
-    // espera a lista TROCAR de verdade (a primeira linha muda); se não mudar em 20s, tenta clicar de novo uma vez
-    let mudou = false;
-    for (let t = 0; t < 2 && !mudou; t++) {
-      mudou = await page.waitForFunction((id) => { const r = document.querySelector('tr[data-testid^="product-row-"]'); return r && r.getAttribute("data-testid") !== "product-row-" + id; }, primeiro, { timeout: 20000 }).then(() => true).catch(() => false);
-      if (!mudou) await prox.evaluate((el) => el.click()).catch(() => {});
-    }
-    if (!mudou) { console.log(`iFood: a lista não mudou depois do Próximo na página ${pag}; parei aqui (total ${todos.length}).`); break; }
-    await esp(600);
-  }
-  console.log(`iFood: ${todos.length} produtos lidos, ${todos.filter((x) => x.ativo).length} ativos`);
-  if (!process.argv.includes("completo") && todos.some((x) => !x.ativo)) console.log("ATENÇÃO: o filtro 'Em venda' não pegou: vieram produtos desligados.");
-  await foto(page, "ifood-fim");
-  await ctx.close();
-  return todos;
-}
 
-const browser = await chromium.launch({ headless: true });
-const res = { quando: new Date().toISOString(), ze: null, ifood: null, erros: [] };
-const so = process.argv[2] === "completo" ? "" : process.argv[2];
-for (const [nome, fn] of [["ze", zeColeta], ["ifood", ifoodColeta]]) {
-  if (so && so !== nome) continue;
-  try { res[nome] = (await fn(browser)).map((l) => ({ ...l, texto: limpa(l.texto) })); }
-  catch (e) { console.error(nome + ":", e.message); res.erros.push(`${nome}: ${e.message}`); }
+// ------------------------------------------------------------------ rodada
+const memoria = lerJson(`${MEM}/estado.json`, { abertas: {}, avisos: {} });
+const agoraMs = Date.now();
+const podeAvisar = (chave) => agoraMs - (memoria.avisos[chave] || 0) > REPETIR_H * 3600 * 1000;
+const marcouAviso = (chave) => { memoria.avisos[chave] = agoraMs; };
+let falhou = false;
+try {
+  // iFood primeiro (é rápido): se a lista estiver velha, nem vale a pena ler o Zé
+  const dados = await buscarIfood();
+  const quandoAtivos = dados.ativos?.quando ? Date.parse(dados.ativos.quando) : 0;
+  const idadeMin = quandoAtivos ? Math.round((agoraMs - quandoAtivos) / 60000) : Infinity;
+  console.log(`iFood no site: Em venda ${dados.ativos ? dados.ativos.total + " (" + hora(dados.ativos.quando) + ", há " + idadeMin + " min)" : "nunca chegou"} · catálogo inteiro ${dados.todos ? dados.todos.total + " (" + hora(dados.todos.quando) + ")" : "nunca chegou"}`);
+  if (dados.erro) console.log("Último erro da extensão:", dados.erro.quando, dados.erro.texto);
+  if (idadeMin > IFOOD_VELHO_MIN) {
+    const motivo = dados.erro ? `A extensão avisou: ${dados.erro.texto}` : !dados.ativos ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(dados.ativos.quando)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
+    if (podeAvisar("ifood-velho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ Não consegui comparar agora: a lista do iFood está desatualizada.\n${motivo}`); marcouAviso("ifood-velho"); }
+    throw new Error("lista do iFood desatualizada: " + motivo);
+  }
+  delete memoria.avisos["ifood-velho"];
+  if (!dados.todos) console.log("ATENÇÃO: ainda não chegou o catálogo INTEIRO do iFood; por enquanto só sei quem está Em venda (produto desligado no iFood aparece como 'sem par').");
+  const ifood = montarIfood(dados);
+
+  const browser = await chromium.launch({ headless: true });
+  let ze;
+  try { ze = (await zeColeta(browser)).map((l) => ({ ...l, texto: limpa(l.texto) })); }
+  finally { await browser.close(); }
+  if (!ze.length) throw new Error("Zé: não li nenhum produto (a página do estoque mudou?)");
+  const zeSemEstado = ze.filter((x) => x.ativo == null).length;
+  console.log(`Zé: ${ze.length} produtos, ${ze.filter((x) => x.ativo).length} ligados${zeSemEstado ? `, ${zeSemEstado} sem estado lido` : ""}`);
+
+  const vinculos = lerJson("produtos-vinculos.json", {});
+  const { pares, semPar, ignorados } = ligarProdutos(ze, ifood, vinculos);
+  const { ligadoZe, ligadoIfood } = divergencias(pares);
+  console.log(`Ligados Zé↔iFood: ${pares.length} (EAN ${pares.filter((p) => p.como === "EAN").length}, nome ${pares.filter((p) => p.como === "nome").length}, manual ${pares.filter((p) => p.como === "vínculo manual").length}) · sem par: ${semPar.length} · ignorados: ${ignorados.length}`);
+  console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
+
+  // relatórios (ficam no "Artifacts" da rodada, no GitHub)
+  fs.writeFileSync(`${DIR}/diferencas.csv`, csv([["situação", "produto no Zé", "id Zé", "produto no iFood", "EAN iFood", "ligado por"], ...ligadoZe.map((p) => ["LIGADO no Zé, DESLIGADO no iFood", p.ze.nome, p.ze.id, p.ifood.nome, p.ifood.ean, p.como + (p.nota ? " " + p.nota : "")]), ...ligadoIfood.map((p) => ["DESLIGADO no Zé, LIGADO no iFood", p.ze.nome, p.ze.id, p.ifood.nome, p.ifood.ean, p.como + (p.nota ? " " + p.nota : "")])]));
+  fs.writeFileSync(`${DIR}/pares.csv`, csv([["produto no Zé", "id Zé", "Zé ligado", "produto no iFood", "EAN iFood", "iFood ligado", "ligado por", "nota"], ...pares.map((p) => [p.ze.nome, p.ze.id, p.ze.ativo ? "sim" : "não", p.ifood.nome, p.ifood.ean, p.ifood.ativo ? "sim" : "não", p.como, p.nota ?? ""])]));
+  fs.writeFileSync(`${DIR}/sem-par.csv`, csv([["produto no Zé", "id Zé", "Zé ligado", "palpite no iFood", "EAN do palpite", "nota", "obs"], ...semPar.map((s) => [s.ze.nome, s.ze.id, s.ze.ativo ? "sim" : "não", s.palpite?.nome, s.palpite?.ean, s.palpite?.nota, s.palpite?.obs])]));
+  fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
+
+  // aviso: diferenças novas na hora; as que continuam, de novo a cada REPETIR_HORAS
+  const chave = (p) => `${p.ze.id}|${p.ifood.id}|${p.ze.ativo ? 1 : 0}`;
+  const atuais = new Map([...ligadoZe, ...ligadoIfood].map((p) => [chave(p), p]));
+  const novas = [...atuais.keys()].filter((k) => !memoria.abertas[k]);
+  const resolvidas = Object.keys(memoria.abertas).filter((k) => !atuais.has(k));
+  const abertas = {};
+  for (const k of atuais.keys()) abertas[k] = memoria.abertas[k] || agoraMs;
+  memoria.abertas = abertas;
+  const lembrar = atuais.size > 0 && podeAvisar("lembrete");
+  if (novas.length || lembrar) {
+    const igual = (a, b) => String(a).toLowerCase().replace(/\s+/g, " ").trim() === String(b).toLowerCase().replace(/\s+/g, " ").trim();
+    const linha = (p) => `• ${p.ze.nome}${igual(p.ze.nome, p.ifood.nome) ? "" : `  _(no iFood: ${p.ifood.nome})_`}`;
+    const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length}):\n${lista.slice(0, 25).map(linha).join("\n")}${lista.length > 25 ? `\n…e mais ${lista.length - 25}` : ""}\n` : "");
+    const soNovas = !lembrar;
+    const fZe = soNovas ? ligadoZe.filter((p) => novas.includes(chave(p))) : ligadoZe;
+    const fIf = soNovas ? ligadoIfood.filter((p) => novas.includes(chave(p))) : ligadoIfood;
+    const texto = `🍺 *Produtos Zé × iFood*${soNovas ? " – diferença nova" : ` – ${atuais.size} diferença(s)`}\n` +
+      bloco("🟢 *LIGADO no Zé* e DESLIGADO no iFood", fZe) +
+      bloco("🔴 *DESLIGADO no Zé* e LIGADO no iFood", fIf) +
+      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(dados.ativos.quando).slice(-5)})`;
+    await enviarWhatsApp(texto);
+    if (lembrar) marcouAviso("lembrete");
+  } else console.log(atuais.size ? "Nada novo para avisar (as diferenças já foram avisadas)." : "Tudo igual nos dois apps. ✅");
+  if (resolvidas.length) console.log(`${resolvidas.length} diferença(s) foram resolvidas desde a última rodada.`);
+  if (!atuais.size) delete memoria.avisos["lembrete"];
+  delete memoria.avisos["erro"];
+} catch (e) {
+  falhou = true;
+  console.error("ERRO:", e.message);
+  if (!/desatualizada/.test(e.message) && podeAvisar("erro")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n❌ O robô não conseguiu comparar: ${String(e.message).slice(0, 250)}`); marcouAviso("erro"); }
 }
-await browser.close();
-fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify(res, null, 1));
-const n = (a) => (a ? `${a.length} (${a.filter((x) => x.ativo).length} ativos)` : "falhou");
-console.log(`Zé: ${n(res.ze)} · iFood: ${n(res.ifood)}`);
-if (res.erros.length) process.exit(1);
+fs.writeFileSync(`${MEM}/estado.json`, JSON.stringify(memoria));
+process.exit(falhou ? 1 : 0);
