@@ -66,40 +66,57 @@ async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, ze, ifood
       ["Ligados no Zé que o robô não achou no iFood", semPar.filter((s) => s.ze.ativo).length],
       ["", ""],
       ["O que tem em cada aba", ""],
-      ["1 Arrumar agora", "Produtos ligados num app e desligados no outro. Veja qual está certo e deixe igual nos dois."],
+      ["1 Arrumar agora", "Lado a lado: o mesmo produto no Zé e no iFood, com status diferente (verde = Ligado, vermelho = Desligado). Veja qual está certo e deixe igual nos dois."],
       ["2 Conferir pares", "Como o robô ligou os produtos que estão à venda. Se a certeza for Baixa e o par estiver errado, avise para corrigir."],
       ["3 Zé sem par no iFood", "Ligados no Zé que o robô não achou no iFood (o robô não vigia estes). Se existir no iFood, avise para ligar à mão."],
       ["4 Todos os pares", "Lista completa, só para consulta."],
     ]],
     ["1 Arrumar agora", [
-      ["Situação", "Produto no Zé", "Produto no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...ligadoZe].sort(porNome).map((p) => ["Ligado no Zé, DESLIGADO no iFood", p.ze.nome, p.ifood.nome + outros(p), certeza(p), p.ze.id, p.ifood.ean]),
-      ...[...ligadoIfood].sort(porNome).map((p) => ["Desligado no Zé, LIGADO no iFood", p.ze.nome, p.ifood.nome, certeza(p), p.ze.id, p.ifood.ean]),
+      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "O que fazer", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...ligadoZe, ...ligadoIfood].sort(porNome).map((p) => {
+        const noZe = p.ze.ativo === true;
+        return [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao(!noZe), noZe ? "Ligar no iFood (ou desligar no Zé, se acabou)" : "Desligar no iFood (ou ligar no Zé, se tem)", certeza(p), p.ze.id, p.ifood.ean];
+      }),
     ]],
     ["2 Conferir pares", [
-      ["Produto no Zé", "Produto no iFood", "No Zé", "No iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...vigiados].sort((a, b) => ordemCerteza(a) - ordemCerteza(b) || porNome(a, b)).map((p) => [p.ze.nome, p.ifood.nome + outros(p), simNao(p.ze.ativo), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
+      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...vigiados].sort((a, b) => ordemCerteza(a) - ordemCerteza(b) || porNome(a, b)).map((p) => [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
     ]],
     ["3 Zé sem par no iFood", [
       ["Produto no Zé (ligado)", "Mais parecido no iFood", "EAN do parecido", "Código no Zé"],
       ...semPar.filter((s) => s.ze.ativo).sort(porNome).map((s) => [s.ze.nome, s.palpite?.nome || "—", s.palpite?.ean || "", s.ze.id]),
     ]],
     ["4 Todos os pares", [
-      ["Produto no Zé", "Produto no iFood", "No Zé", "No iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...pares].sort(porNome).map((p) => [p.ze.nome, p.ifood.nome + outros(p), simNao(p.ze.ativo), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
+      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
+      ...[...pares].sort(porNome).map((p) => [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
     ]],
   ];
   try {
-    const XLSX = (await import("xlsx")).default;
-    const wb = XLSX.utils.book_new();
+    // Excel com cores: verde = Ligado, vermelho = Desligado; cabeçalho fixo e filtro ligado
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    const cor = (argb) => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+    const VERDE = { fill: cor("FFC6EFCE"), font: { color: { argb: "FF006100" }, bold: true } };
+    const VERMELHO = { fill: cor("FFFFC7CE"), font: { color: { argb: "FF9C0006" }, bold: true } };
     for (const [nome, linhas] of abas) {
-      const ws = XLSX.utils.aoa_to_sheet(linhas);
-      const larg = linhas[0].map((_, c) => Math.min(70, Math.max(10, ...linhas.map((l) => String(l[c] ?? "").length + 2))));
-      ws["!cols"] = larg.map((w) => ({ wch: w }));
-      if (nome !== "Resumo" && linhas.length > 1) ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: linhas.length - 1, c: linhas[0].length - 1 } }) };
-      XLSX.utils.book_append_sheet(wb, ws, nome);
+      const ws = wb.addWorksheet(nome, nome === "Resumo" ? {} : { views: [{ state: "frozen", ySplit: 1 }] });
+      linhas.forEach((l) => ws.addRow(l));
+      ws.columns.forEach((col, c) => { col.width = Math.min(60, Math.max(12, ...linhas.map((l) => String(l[c] ?? "").length + 2))); });
+      if (nome === "Resumo") { ws.getRow(1).font = { bold: true, size: 14 }; ws.getCell("A12").font = { bold: true }; continue; }
+      const cab = ws.getRow(1);
+      cab.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      cab.eachCell((c) => { c.fill = cor("FF305496"); c.alignment = { vertical: "middle", wrapText: true }; });
+      cab.height = 22;
+      if (linhas.length > 1) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: linhas.length, column: linhas[0].length } };
+      ws.eachRow((row, n) => {
+        if (n === 1) return;
+        row.eachCell((c) => {
+          if (c.value === "Ligado") { c.fill = VERDE.fill; c.font = VERDE.font; c.alignment = { horizontal: "center" }; }
+          else if (c.value === "Desligado") { c.fill = VERMELHO.fill; c.font = VERMELHO.font; c.alignment = { horizontal: "center" }; }
+        });
+      });
     }
-    XLSX.writeFile(wb, `${DIR}/relatorio-produtos.xlsx`);
+    await wb.xlsx.writeFile(`${DIR}/relatorio-produtos.xlsx`);
     console.log(`Relatório: ${DIR}/relatorio-produtos.xlsx`);
   } catch (e) {
     console.log("Sem o leitor de Excel (" + e.message + "); salvei em .csv");
