@@ -49,79 +49,78 @@ const ordemCerteza = (p) => (p.como !== "nome" ? 9 : p.nota);
 const porNome = (a, b) => String(a.ze.nome).localeCompare(String(b.ze.nome), "pt-BR");
 
 // um arquivo só: relatorio-produtos.xlsx, com abas (se faltar o leitor de Excel, gera os .csv que o Excel abre)
-async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, ze, ifood, quandoIfoodIso }) {
-  const vigiados = pares.filter((p) => p.ze.ativo || (p.grupo || [p.ifood]).some((f) => f.ativo));
-  const outros = (p) => (p.grupo || []).length > 1 ? ` (+${p.grupo.length - 1} parecido${p.grupo.length > 2 ? "s" : ""} no iFood)` : "";
-  const abas = [
-    ["Resumo", [
-      ["Robô dos produtos Zé × iFood", ""],
-      ["Rodada", hora(new Date().toISOString())],
-      ["Lista do iFood usada", quandoIfoodIso ? hora(quandoIfoodIso) : "—"],
-      ["Produtos no Zé", `${ze.length} (${ze.filter((x) => x.ativo).length} ligados)`],
-      ["Produtos no iFood", `${ifood.length} (${ifood.filter((x) => x.ativo).length} ligados)`],
-      ["Produtos do Zé ligados a um do iFood", pares.length],
-      ["Diferenças para arrumar", ligadoZe.length + ligadoIfood.length],
-      ["   Ligado no Zé e desligado no iFood", ligadoZe.length],
-      ["   Desligado no Zé e ligado no iFood", ligadoIfood.length],
-      ["Ligados no Zé que o robô não achou no iFood", semPar.filter((s) => s.ze.ativo).length],
-      ["", ""],
-      ["O que tem em cada aba", ""],
-      ["1 Arrumar agora", "Lado a lado: o mesmo produto no Zé e no iFood, com status diferente (verde = Ligado, vermelho = Desligado). Veja qual está certo e deixe igual nos dois."],
-      ["2 Conferir pares", "Como o robô ligou os produtos que estão à venda. Se a certeza for Baixa e o par estiver errado, avise para corrigir."],
-      ["3 Zé sem par no iFood", "Ligados no Zé que o robô não achou no iFood (o robô não vigia estes). Se existir no iFood, avise para ligar à mão."],
-      ["4 Todos os pares", "Lista completa, só para consulta."],
-    ]],
-    ["1 Arrumar agora", [
-      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "O que fazer", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...ligadoZe, ...ligadoIfood].sort(porNome).map((p) => {
-        const noZe = p.ze.ativo === true;
-        return [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao(!noZe), noZe ? "Ligar no iFood (ou desligar no Zé, se acabou)" : "Desligar no iFood (ou ligar no Zé, se tem)", certeza(p), p.ze.id, p.ifood.ean];
-      }),
-    ]],
-    ["2 Conferir pares", [
-      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...vigiados].sort((a, b) => ordemCerteza(a) - ordemCerteza(b) || porNome(a, b)).map((p) => [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
-    ]],
-    ["3 Zé sem par no iFood", [
-      ["Produto no Zé (ligado)", "Mais parecido no iFood", "EAN do parecido", "Código no Zé"],
-      ...semPar.filter((s) => s.ze.ativo).sort(porNome).map((s) => [s.ze.nome, s.palpite?.nome || "—", s.palpite?.ean || "", s.ze.id]),
-    ]],
-    ["4 Todos os pares", [
-      ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"],
-      ...[...pares].sort(porNome).map((p) => [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + outros(p), simNao((p.grupo || [p.ifood]).some((f) => f.ativo)), certeza(p), p.ze.id, p.ifood.ean]),
-    ]],
-  ];
-  try {
-    // Excel com cores: verde = Ligado, vermelho = Desligado; cabeçalho fixo e filtro ligado
-    const ExcelJS = (await import("exceljs")).default;
-    const wb = new ExcelJS.Workbook();
-    const cor = (argb) => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
-    const VERDE = { fill: cor("FFC6EFCE"), font: { color: { argb: "FF006100" }, bold: true } };
-    const VERMELHO = { fill: cor("FFFFC7CE"), font: { color: { argb: "FF9C0006" }, bold: true } };
-    for (const [nome, linhas] of abas) {
-      const ws = wb.addWorksheet(nome, nome === "Resumo" ? {} : { views: [{ state: "frozen", ySplit: 1 }] });
-      linhas.forEach((l) => ws.addRow(l));
-      ws.columns.forEach((col, c) => { col.width = Math.min(60, Math.max(12, ...linhas.map((l) => String(l[c] ?? "").length + 2))); });
-      if (nome === "Resumo") { ws.getRow(1).font = { bold: true, size: 14 }; ws.getCell("A12").font = { bold: true }; continue; }
-      const cab = ws.getRow(1);
-      cab.font = { bold: true, color: { argb: "FFFFFFFF" } };
-      cab.eachCell((c) => { c.fill = cor("FF305496"); c.alignment = { vertical: "middle", wrapText: true }; });
-      cab.height = 22;
-      if (linhas.length > 1) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: linhas.length, column: linhas[0].length } };
-      ws.eachRow((row, n) => {
-        if (n === 1) return;
-        row.eachCell((c) => {
-          if (c.value === "Ligado") { c.fill = VERDE.fill; c.font = VERDE.font; c.alignment = { horizontal: "center" }; }
-          else if (c.value === "Desligado") { c.fill = VERMELHO.fill; c.font = VERMELHO.font; c.alignment = { horizontal: "center" }; }
-        });
+// Excel com cores: verde = Ligado, vermelho = Desligado; cabeçalho fixo e filtro ligado
+async function escreverXlsx(arquivo, abas) {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const cor = (argb) => ({ type: "pattern", pattern: "solid", fgColor: { argb } });
+  const VERDE = { fill: cor("FFC6EFCE"), font: { color: { argb: "FF006100" }, bold: true } };
+  const VERMELHO = { fill: cor("FFFFC7CE"), font: { color: { argb: "FF9C0006" }, bold: true } };
+  for (const { nome, titulo, linhas } of abas) {
+    const topo = titulo ? 2 : 0; // linha do título + linha em branco
+    const lcab = topo + 1;
+    const ws = wb.addWorksheet(nome, { views: [{ state: "frozen", ySplit: lcab }], pageSetup: { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+    if (titulo) { ws.addRow([titulo]); ws.addRow([]); ws.getRow(1).font = { bold: true, size: 13 }; }
+    linhas.forEach((l) => ws.addRow(l));
+    ws.columns.forEach((col, c) => { col.width = Math.min(60, Math.max(12, ...linhas.map((l) => String(l[c] ?? "").length + 2))); });
+    const cab = ws.getRow(lcab);
+    cab.font = { bold: true, color: { argb: "FFFFFFFF" } };
+    cab.eachCell((c) => { c.fill = cor("FF305496"); c.alignment = { vertical: "middle", wrapText: true }; });
+    cab.height = 22;
+    if (linhas.length > 1) ws.autoFilter = { from: { row: lcab, column: 1 }, to: { row: lcab + linhas.length - 1, column: linhas[0].length } };
+    ws.eachRow((row, n) => {
+      if (n <= lcab) return;
+      row.eachCell((c) => {
+        if (c.value === "Ligado") { c.fill = VERDE.fill; c.font = VERDE.font; c.alignment = { horizontal: "center" }; }
+        else if (c.value === "Desligado") { c.fill = VERMELHO.fill; c.font = VERMELHO.font; c.alignment = { horizontal: "center" }; }
       });
-    }
-    await wb.xlsx.writeFile(`${DIR}/relatorio-produtos.xlsx`);
-    console.log(`Relatório: ${DIR}/relatorio-produtos.xlsx`);
+    });
+  }
+  await wb.xlsx.writeFile(arquivo);
+}
+
+// Planilha PRINCIPAL (vai para o site, botão "Status dos produtos"): só a comparação lado a lado dos produtos
+// com status diferente. As listas completas ficam num arquivo separado, só para diagnóstico no GitHub.
+async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso }) {
+  const quando = new Date().toISOString();
+  const difs = [...ligadoZe, ...ligadoIfood].sort(porNome);
+  const statusIfood = (p) => (p.grupo || [p.ifood]).some((f) => f.ativo);
+  const comparacao = [
+    ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "O que fazer", "Certeza do par"],
+    ...difs.map((p) => {
+      const noZe = p.ze.ativo === true;
+      return [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome, simNao(statusIfood(p)), noZe ? "Ligar no iFood (ou desligar no Zé, se acabou)" : "Desligar no iFood (ou ligar no Zé, se tem)", certeza(p)];
+    }),
+  ];
+  if (!difs.length) comparacao.push(["Tudo igual nos dois apps ✅", "", "", "", "", ""]);
+  const titulo = `Produtos com status diferente no Zé e no iFood — ${difs.length} produto(s) · conferido em ${hora(quando)}` + (quandoIfoodIso ? ` (iFood lido às ${hora(quandoIfoodIso).slice(-5)})` : "");
+  const principal = `${DIR}/status-produtos-ze-ifood.xlsx`;
+  const vigiados = pares.filter((p) => p.ze.ativo || statusIfood(p));
+  const linhaPar = (p) => [p.ze.nome, simNao(p.ze.ativo), p.ifood.nome + ((p.grupo || []).length > 1 ? ` (+${p.grupo.length - 1} parecido no iFood)` : ""), simNao(statusIfood(p)), certeza(p), p.ze.id, p.ifood.ean];
+  const cabPar = ["Produto no Zé", "Status no Zé", "Produto no iFood", "Status no iFood", "Certeza do par", "Código no Zé", "EAN no iFood"];
+  try {
+    await escreverXlsx(principal, [{ nome: "Comparação Zé × iFood", titulo, linhas: comparacao }]);
+    await escreverXlsx(`${DIR}/diagnostico-pares.xlsx`, [
+      { nome: "Conferir pares", linhas: [cabPar, ...[...vigiados].sort((a, b) => ordemCerteza(a) - ordemCerteza(b) || porNome(a, b)).map(linhaPar)] },
+      { nome: "Zé ligado sem par", linhas: [["Produto no Zé (ligado)", "Mais parecido no iFood", "EAN do parecido", "Código no Zé"], ...semPar.filter((s) => s.ze.ativo).sort(porNome).map((s) => [s.ze.nome, s.palpite?.nome || "—", s.palpite?.ean || "", s.ze.id])] },
+      { nome: "Todos os pares", linhas: [cabPar, ...[...pares].sort(porNome).map(linhaPar)] },
+    ]);
+    console.log(`Planilha: ${principal} (e diagnostico-pares.xlsx para conferir a ligação)`);
   } catch (e) {
     console.log("Sem o leitor de Excel (" + e.message + "); salvei em .csv");
-    abas.forEach(([nome, linhas]) => fs.writeFileSync(`${DIR}/${nome.replace(/\s+/g, "-")}.csv`, csv(linhas)));
+    fs.writeFileSync(`${DIR}/status-produtos-ze-ifood.csv`, csv(comparacao));
+    return;
   }
+  // manda a planilha para o site da conferência (botão "Status dos produtos")
+  try {
+    const url = String(env.SITE_URL || "").replace(/\/+$/, "");
+    const r = await fetch(url + "/api/robo/produtos", {
+      method: "POST", headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
+      body: JSON.stringify({ quando, quandoIfood: quandoIfoodIso, diferencas: difs.length, ligadoZe: ligadoZe.length, ligadoIfood: ligadoIfood.length, base64: fs.readFileSync(principal).toString("base64") }),
+    });
+    const j = await r.json().catch(() => ({}));
+    console.log(r.ok ? "Planilha enviada ao site (botão Status dos produtos)." : `O site não aceitou a planilha (${r.status}: ${j.erro || ""}). O site já foi atualizado no Cloudflare?`);
+  } catch (e) { console.log("Não consegui mandar a planilha ao site:", e.message); }
 }
 
 // Zé: cada linha é [data-testid=inventory-table-row]; o interruptor é <hexa-v2-toggle data-testid="product-availability-toggle-ID">
@@ -238,7 +237,7 @@ try {
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
 
   // relatórios (ficam no "Artifacts" da rodada, no GitHub)
-  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, ze, ifood, quandoIfoodIso });
+  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
   // aviso: diferenças novas na hora; as que continuam, de novo a cada REPETIR_HORAS
@@ -259,7 +258,7 @@ try {
     const texto = `🍺 *Produtos Zé × iFood*${soNovas ? " – diferença nova" : ` – ${atuais.size} diferença(s)`}\n` +
       bloco("🟢 *LIGADO no Zé* e DESLIGADO no iFood", fZe) +
       bloco("🔴 *DESLIGADO no Zé* e LIGADO no iFood", fIf) +
-      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(quandoIfoodIso).slice(-5)})`;
+      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(quandoIfoodIso).slice(-5)})\nPlanilha lado a lado: site da conferência › menu › *Status dos produtos*.`;
     await enviarWhatsApp(texto);
     if (lembrar) marcouAviso("lembrete");
   } else console.log(atuais.size ? "Nada novo para avisar (as diferenças já foram avisadas)." : "Tudo igual nos dois apps. ✅");
