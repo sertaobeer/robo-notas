@@ -1,7 +1,18 @@
-name: Robô dos produtos - Zé e iFood (só lê)
+name: Robô dos produtos - Zé e iFood (só lê e avisa)
 
 on:
+  schedule:
+    # de hora em hora, das 9h às 23h de Brasília (12h às 2h UTC). Para mudar, troque as horas abaixo.
+    - cron: "40 12-23 * * *"
+    - cron: "40 0-2 * * *"
   workflow_dispatch:
+    inputs:
+      modo:
+        description: "valer = compara e avisa no WhatsApp · teste = só gera o relatório (pares.csv, sem-par.csv, diferencas.csv), sem mandar nada"
+        required: true
+        default: teste
+        type: choice
+        options: [valer, teste]
 
 permissions:
   contents: read
@@ -13,12 +24,21 @@ concurrency:
 jobs:
   produtos:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+
+      # memória do robô entre as rodadas (quais diferenças já foram avisadas)
+      - name: Recuperar a memória do robô
+        uses: actions/cache/restore@v4
+        with:
+          path: dados-produtos
+          key: produtos-dados-${{ github.run_id }}
+          restore-keys: produtos-dados-
+
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -27,15 +47,33 @@ jobs:
         run: |
           npm install --no-save playwright@1.49.1
           npx playwright install --with-deps chromium
-      - name: Ler os produtos
+
+      - name: Comparar os produtos
         env:
+          MODO: ${{ github.event.inputs.modo || 'valer' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
           ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
           ZE_SENHA: ${{ secrets.ZE_SENHA }}
-          IFOOD_SESSAO: ${{ secrets.IFOOD_SESSAO }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+          # opcional: grupo/número que recebe o aviso dos produtos (se não existir, vai para o LEMBRETE_ID)
+          PRODUTOS_DESTINO_ID: ${{ secrets.PRODUTOS_DESTINO_ID }}
         run: node robo_produtos.mjs
-      - name: Guardar o resultado
+
+      - name: Guardar a memória do robô
+        if: always() && (github.event.inputs.modo || 'valer') == 'valer'
+        uses: actions/cache/save@v4
+        with:
+          path: dados-produtos
+          key: produtos-dados-${{ github.run_id }}
+
+      - name: Guardar o relatório
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: diagnostico-produtos
+          name: relatorio-produtos
           path: diagnostico-produtos/
+          retention-days: 7
+          if-no-files-found: ignore
