@@ -212,9 +212,12 @@ try {
   const idadeMin = quandoIfood ? Math.round((agoraMs - quandoIfood) / 60000) : Infinity;
   const quandoIfoodIso = quandoIfood ? new Date(quandoIfood).toISOString() : null;
   console.log(`iFood no site: Em venda ${dados.ativos ? dados.ativos.total + " (" + hora(dados.ativos.quando) + ")" : "nunca chegou"} · catálogo inteiro ${dados.todos ? dados.todos.total + " (" + hora(dados.todos.quando) + ")" : "nunca chegou"} · uso a leitura de ${quandoIfoodIso ? hora(quandoIfoodIso) + ", há " + idadeMin + " min (" + (quandoTodos >= quandoAtivos ? "catálogo inteiro" : "Em venda") + ")" : "—"}`);
-  if (dados.erro) console.log("Último erro da extensão:", dados.erro.quando, dados.erro.texto);
+  if (dados.erro) console.log("Último erro avisado pela extensão (hora de Brasília):", dados.erro.quando, dados.erro.texto);
   if (idadeMin > IFOOD_VELHO_MIN) {
-    const motivo = dados.erro ? `A extensão avisou: ${dados.erro.texto}` : !quandoIfood ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(quandoIfoodIso)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
+    // erro da extensão só vale se for MAIS NOVO que a última leitura (o site guarda a hora de Brasília, sem fuso)
+    const tErro = dados.erro?.quando ? Date.parse(String(dados.erro.quando).slice(0, 19) + "-03:00") : 0;
+    const erroNovo = dados.erro && tErro > quandoIfood ? dados.erro : null;
+    const motivo = erroNovo ? `A extensão avisou às ${hora(new Date(tErro).toISOString()).slice(-5)}: ${erroNovo.texto}` : !quandoIfood ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(quandoIfoodIso)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
     if (podeAvisar("ifood-velho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ Não consegui comparar agora: a lista do iFood está desatualizada.\n${motivo}`); marcouAviso("ifood-velho"); }
     throw new Error("lista do iFood desatualizada: " + motivo);
   }
