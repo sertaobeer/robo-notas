@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 9)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 10)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -396,12 +396,20 @@ def ler_fotos(vistas):
         if len(hist) < qtd or mais_velha <= limite:
             break
     ids = {m.get("idMessage") for m in hist}
+    grupos_diario = {}
     for metodo in ("lastIncomingMessages", "lastOutgoingMessages"):
         try:
             extra = api(f"{metodo}", None, tentativas=2, query=f"minutes={min(DIAS, 7) * 1440}") or []
         except BaseException as e:
             print(f"Aviso: não consegui ler {metodo}: {e}")
             continue
+        for m in extra:
+            cid = str(m.get("chatId") or "")
+            if cid.endswith("@g.us"):
+                g = grupos_diario.setdefault(cid, {"n": 0, "ult": 0, "nome": ""})
+                g["n"] += 1
+                g["ult"] = max(g["ult"], m.get("timestamp", 0) or 0)
+                g["nome"] = g["nome"] or m.get("chatName") or ""
         novos = [m for m in extra if m.get("chatId") == GRUPO and m.get("idMessage") not in ids]
         for m in novos:
             m.setdefault("type", "incoming" if metodo == "lastIncomingMessages" else "outgoing")
@@ -414,6 +422,13 @@ def ler_fotos(vistas):
             k = (m.get("type", "?"), m.get("typeMessage", "?"))
             tipos[k] = tipos.get(k, 0) + 1
     print("Tipos de mensagem no período:", tipos)
+    ler_fotos.ultima = max((m.get("timestamp", 0) or 0 for m in hist), default=0)
+    ler_fotos.grupos_diario = grupos_diario
+    if ler_fotos.ultima:
+        print(f"Última mensagem recebida do grupo configurado: {datetime.fromtimestamp(ler_fotos.ultima, FUSO):%d/%m %H:%M}")
+    for cid, g in sorted(grupos_diario.items(), key=lambda x: -x[1]["ult"])[:10]:
+        marca = "  <== GRUPO_FOTOS_ID" if cid == GRUPO else ""
+        print(f"  grupo no diário: {g['nome'] or '(sem nome)'} · {g['n']} msg · última {datetime.fromtimestamp(g['ult'], FUSO):%d/%m %H:%M} · {cid[-12:]}{marca}")
     ler_fotos.recebidas_img = sum(v for (t, tm), v in tipos.items() if t == "incoming" and tm in ("imageMessage", "documentMessage"))
     ler_fotos.enviadas_img = sum(v for (t, tm), v in tipos.items() if t == "outgoing" and tm in ("imageMessage", "documentMessage"))
     print(f"Mensagens lidas do grupo: {len(hist)} (desde {datetime.fromtimestamp(min((m.get('timestamp', 0) for m in hist), default=0), FUSO):%d/%m %H:%M})")
@@ -504,6 +519,60 @@ def ler_fotos(vistas):
     return notas, fotos, sem_codigo, erros
 
 
+def saude_grupo():
+    """Confere se o robô ainda recebe as mensagens do grupo: estado da Green API, nome do grupo configurado,
+    se o número da loja ainda participa dele e a data da última mensagem recebida. Devolve avisos (texto)."""
+    avisos = []
+    nome = "?"
+    try:
+        estado = (api("getStateInstance", tentativas=2) or {}).get("stateInstance") or "?"
+    except BaseException as e:
+        estado = f"? ({e})"
+    print("Estado da Green API:", estado)
+    if estado not in ("authorized", "?") and not str(estado).startswith("?"):
+        avisos.append(f"⚠️ A Green API está \"{estado}\": o WhatsApp da loja desconectou. Abra o console da Green API e conecte de novo (QR code).")
+    try:
+        cfg = api("getSettings", tentativas=2) or {}
+        nomes = {"incomingWebhook": "Receber notificações de mensagens e arquivos recebidos",
+                 "outgoingMessageWebhook": "Receber notificações de mensagens enviadas pelo telefone",
+                 "outgoingAPIMessageWebhook": "Receber notificações de mensagens enviadas pela API"}
+        print("Configurações da Green API:", {k: cfg.get(k) for k in nomes})
+        desl = [v for k, v in nomes.items() if k in cfg and str(cfg.get(k)).lower() != "yes"]
+        if desl:
+            avisos.append("⚠️ Na Green API estão DESLIGADAS: " + "; ".join(f'"{x}"' for x in desl) +
+                          ". Sem isso o robô não vê as fotos mandadas pelo celular da loja. Ligue no console da Green API (Settings) e salve.")
+    except BaseException as e:
+        print("Aviso: não consegui ler as configurações da Green API:", e)
+    meu = ""
+    try:
+        meu = re.sub(r"\D", "", str((api("getWaSettings", tentativas=2) or {}).get("phone") or ""))
+    except BaseException as e:
+        print("Aviso: não consegui ler o número da Green API:", e)
+    try:
+        g = api("getGroupData", {"groupId": GRUPO}, tentativas=2) or {}
+        nome = g.get("subject") or "?"
+        parts = [re.sub(r"\D", "", str(p.get("id", "")).split("@")[0]) for p in (g.get("participants") or [])]
+        esta = "?" if not (meu and parts) else ("sim" if meu in parts else "NÃO")
+        print(f"Grupo configurado (GRUPO_FOTOS_ID): \"{nome}\" · {len(parts)} participantes · número da Green API no grupo: {esta}")
+        if esta == "NÃO":
+            avisos.append(f"⚠️ O número do robô (Green API) NÃO está mais no grupo \"{nome}\". Adicione esse número de volta ao grupo.")
+    except BaseException as e:
+        print("Aviso: não consegui ler os dados do grupo configurado:", e)
+    saude_grupo.nome = nome
+    ult = getattr(ler_fotos, "ultima", 0)
+    if ult and time.time() - ult > 2 * 86400:
+        outros = [g for cid, g in getattr(ler_fotos, "grupos_diario", {}).items() if cid != GRUPO and g["ult"] > ult]
+        txt = (f"⚠️ A última mensagem que o robô recebeu do grupo \"{nome}\" é de {datetime.fromtimestamp(ult, FUSO):%d/%m %H:%M}. "
+               "Se mandaram fotos depois disso, o robô não está recebendo o grupo.")
+        if outros:
+            txt += " Grupos com mensagens mais novas: " + ", ".join(sorted({g["nome"] or "(sem nome)" for g in outros})[:6]) + \
+                   ". Se o grupo das notas mudou, rode o modo \"grupos\" e atualize o segredo GRUPO_FOTOS_ID."
+        avisos.append(txt)
+    for a in avisos:
+        print(a)
+    return avisos
+
+
 def exigir_grupo():
     if not GRUPO.endswith("@g.us"):
         raise SystemExit("ERRO: cadastre o segredo GRUPO_FOTOS_ID com o código do grupo (termina em @g.us). Rode antes o modo 'grupos'.")
@@ -519,6 +588,7 @@ def carregar_vistas():
 def modo_testar():
     exigir_grupo()
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    avisos = saude_grupo()
     linhas = [f"🧪 *Teste · leitura das fotos de nota* (últimos {DIAS} dias)", ""]
     if not notas:
         linhas.append("Nenhuma nota encontrada nas fotos do grupo.")
@@ -536,6 +606,11 @@ def modo_testar():
     linhas.append("")
     outras = getattr(ler_fotos, "outras", 0)
     linhas.append(f"Fotos/arquivos no período: {fotos} · outras fotos ignoradas: {outras} · sem código legível: {sem_codigo}")
+    if getattr(ler_fotos, "ultima", 0):
+        linhas.append(f"Grupo lido: \"{getattr(saude_grupo, 'nome', '?')}\" · última mensagem recebida: {datetime.fromtimestamp(ler_fotos.ultima, FUSO):%d/%m %H:%M}")
+    if avisos:
+        linhas.append("")
+        linhas += avisos
     if not notas and getattr(ler_fotos, "outras_detalhes", []):
         linhas.append("")
         linhas.append("Últimas fotos ignoradas (não pareceram DANFE):")
@@ -574,6 +649,12 @@ def modo_status(so_fila=False):
     manifesto = {n["chave"]: n for n in (linx.get("manifesto") or [])}
     lanc = (linx.get("lancadas") or {}).get("lista") or []
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    avisos_grupo = saude_grupo()
+    if avisos_grupo and LEMBRETE:
+        try:
+            enviar("🤖 *Robô de notas – problema na leitura do grupo*\n\n" + "\n\n".join(avisos_grupo), LEMBRETE)
+        except BaseException as e:
+            print("Aviso: não consegui mandar o alerta do grupo:", e)
     email_info = ler_email_xml()
     hoje = datetime.now(FUSO)
     xml_por_num = {}
