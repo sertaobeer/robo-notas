@@ -1,4 +1,4 @@
-# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 2)
+# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 3)
 #
 # Roda no fotos.yml logo depois de "Ler as fotos" (que gera fila.json) e antes de "Lançar as notas da fila".
 # Para cada nota que chegou (foto no site ou no grupo) e ainda não tem XML:
@@ -72,49 +72,38 @@ def carregar_certificado():
 
 
 # ---------------------------------------------------------------- assinatura (evento)
-def assinar_evento(evento_el, inf_el, cert):
-    """Assinatura XML padrão da NF-e: enveloped, C14N 1.0, RSA-SHA1, digest SHA1, Reference = Id do infEvento."""
+def montar_ciencia(chave_nfe, cert):
+    """Evento Ciência da Operação (210210) assinado (XMLDSig enveloped, C14N 1.0, RSA-SHA1, digest SHA1).
+
+    O XML é escrito à mão, já na forma canônica: a canonicalização da biblioteca lxml punha um xmlns=""
+    falso no <descEvento>, o resumo (digest) saía diferente do que a SEFAZ calcula e ela recusava tudo com
+    "297 Rejeição: Assinatura difere do calculado". Todos os valores aqui são números/texto fixo (sem & < >).
+    """
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
-    from lxml import etree
 
+    id_ = f"ID210210{chave_nfe}01"
+    dh = dt.datetime.now(FUSO).replace(microsecond=0).isoformat()
+    corpo = (f"<cOrgao>91</cOrgao><tpAmb>1</tpAmb><CNPJ>{CNPJ}</CNPJ><chNFe>{chave_nfe}</chNFe>"
+             f"<dhEvento>{dh}</dhEvento><tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento>"
+             '<detEvento versao="1.00"><descEvento>Ciencia da Operacao</descEvento></detEvento>')
+    inf_c14n = f'<infEvento xmlns="{NS_NFE}" Id="{id_}">{corpo}</infEvento>'
+    digest = base64.b64encode(hashlib.sha1(inf_c14n.encode("utf-8")).digest()).decode()
     c14n = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
-    digest = base64.b64encode(hashlib.sha1(etree.tostring(inf_el, method="c14n")).digest()).decode()
-    S = lambda tag: "{%s}%s" % (NS_DS, tag)
-    sig = etree.SubElement(evento_el, S("Signature"), nsmap={None: NS_DS})
-    si = etree.SubElement(sig, S("SignedInfo"))
-    etree.SubElement(si, S("CanonicalizationMethod"), Algorithm=c14n)
-    etree.SubElement(si, S("SignatureMethod"), Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1")
-    ref = etree.SubElement(si, S("Reference"), URI="#" + inf_el.get("Id"))
-    tr = etree.SubElement(ref, S("Transforms"))
-    etree.SubElement(tr, S("Transform"), Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature")
-    etree.SubElement(tr, S("Transform"), Algorithm=c14n)
-    etree.SubElement(ref, S("DigestMethod"), Algorithm="http://www.w3.org/2000/09/xmldsig#sha1")
-    etree.SubElement(ref, S("DigestValue")).text = digest
-    assinatura = cert["chave"].sign(etree.tostring(si, method="c14n"), padding.PKCS1v15(), hashes.SHA1())
-    etree.SubElement(sig, S("SignatureValue")).text = base64.b64encode(assinatura).decode()
-    ki = etree.SubElement(sig, S("KeyInfo"))
-    x5 = etree.SubElement(ki, S("X509Data"))
-    etree.SubElement(x5, S("X509Certificate")).text = cert["cert_b64"]
-    return sig
-
-
-def montar_ciencia(chave_nfe, cert):
-    from lxml import etree
-
-    N = lambda tag: "{%s}%s" % (NS_NFE, tag)
-    env = etree.Element(N("envEvento"), nsmap={None: NS_NFE}, versao="1.00")
-    etree.SubElement(env, N("idLote")).text = str(int(time.time()))[-15:]
-    ev = etree.SubElement(env, N("evento"), versao="1.00")
-    inf = etree.SubElement(ev, N("infEvento"), Id=f"ID210210{chave_nfe}01")
-    for tag, val in (("cOrgao", "91"), ("tpAmb", "1"), ("CNPJ", CNPJ), ("chNFe", chave_nfe),
-                     ("dhEvento", dt.datetime.now(FUSO).replace(microsecond=0).isoformat()),
-                     ("tpEvento", "210210"), ("nSeqEvento", "1"), ("verEvento", "1.00")):
-        etree.SubElement(inf, N(tag)).text = val
-    det = etree.SubElement(inf, N("detEvento"), versao="1.00")
-    etree.SubElement(det, N("descEvento")).text = "Ciencia da Operacao"
-    assinar_evento(ev, inf, cert)
-    return etree.tostring(env, encoding="unicode")
+    si_dentro = (f'<CanonicalizationMethod Algorithm="{c14n}"></CanonicalizationMethod>'
+                 '<SignatureMethod Algorithm="http://www.w3.org/2000/09/xmldsig#rsa-sha1"></SignatureMethod>'
+                 f'<Reference URI="#{id_}"><Transforms>'
+                 '<Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></Transform>'
+                 f'<Transform Algorithm="{c14n}"></Transform></Transforms>'
+                 '<DigestMethod Algorithm="http://www.w3.org/2000/09/xmldsig#sha1"></DigestMethod>'
+                 f"<DigestValue>{digest}</DigestValue></Reference>")
+    si_c14n = f'<SignedInfo xmlns="{NS_DS}">{si_dentro}</SignedInfo>'
+    valor = base64.b64encode(cert["chave"].sign(si_c14n.encode("utf-8"), padding.PKCS1v15(), hashes.SHA1())).decode()
+    assinatura = (f'<Signature xmlns="{NS_DS}"><SignedInfo>{si_dentro}</SignedInfo><SignatureValue>{valor}</SignatureValue>'
+                  f'<KeyInfo><X509Data><X509Certificate>{cert["cert_b64"]}</X509Certificate></X509Data></KeyInfo></Signature>')
+    lote = str(int(time.time()))[-15:]
+    return (f'<envEvento xmlns="{NS_NFE}" versao="1.00"><idLote>{lote}</idLote>'
+            f'<evento versao="1.00"><infEvento Id="{id_}">{corpo}</infEvento>{assinatura}</evento></envEvento>')
 
 
 # ---------------------------------------------------------------- SOAP / conexão segura
@@ -388,11 +377,16 @@ def main():
     os.makedirs("xml_grupo", exist_ok=True)
     tem_xml = lambda c: os.path.exists(os.path.join("xml_grupo", c + ".xml"))
     # mais recentes primeiro: quem acabou de chegar é quem a loja quer ver lançado
+    try:
+        with open(os.path.join("dados", "ja_lancadas.json"), encoding="utf-8") as fj:
+            ja = set(json.load(fj) or {})
+    except (OSError, ValueError):
+        ja = set()
     alvos = []
     for lista in ("esperando_linx", "fila", "verificar"):
         for x in reversed(F.get(lista) or []):
             c = str(x.get("chave") or "")
-            if len(c) == 44 and c[6:20] != CNPJ and not tem_xml(c) and c not in alvos:
+            if len(c) == 44 and c[6:20] != CNPJ and not tem_xml(c) and c not in alvos and c not in ja:
                 alvos.append(c)
     log(f"Notas sem XML: {len(alvos)}")
     if not alvos:
