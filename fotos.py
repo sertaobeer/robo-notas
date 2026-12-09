@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 12)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 13)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -389,7 +389,32 @@ def modo_grupos():
         print("Lista enviada para o LEMBRETE_ID.")
 
 
+ARQ_LIDAS = os.path.join("dados", "fotos_lidas.json")
+LIDAS = {}
+
+
 def ler_fotos(vistas):
+    global LIDAS
+    try:
+        with open(ARQ_LIDAS, encoding="utf-8") as f:
+            LIDAS = json.load(f) or {}
+    except Exception:
+        LIDAS = {}
+    try:
+        return _ler_fotos(vistas)
+    finally:
+        try:
+            os.makedirs("dados", exist_ok=True)
+            vivas = getattr(ler_fotos, "ids", None)
+            if vivas:
+                LIDAS = {k: v for k, v in LIDAS.items() if k in vivas}
+            with open(ARQ_LIDAS, "w", encoding="utf-8") as f:
+                json.dump(LIDAS, f, ensure_ascii=False)
+        except Exception as e:
+            print("Aviso: não consegui guardar as fotos já lidas:", e)
+
+
+def _ler_fotos(vistas):
     limite = time.time() - DIAS * 86400
     hist = []
     for qtd in (500, 1500, 4000, 10000):
@@ -424,6 +449,7 @@ def ler_fotos(vistas):
             k = (m.get("type", "?"), m.get("typeMessage", "?"))
             tipos[k] = tipos.get(k, 0) + 1
     print("Tipos de mensagem no período:", tipos)
+    ler_fotos.ids = {str(m.get("idMessage")) for m in hist if m.get("idMessage")}
     ler_fotos.ultima = max((m.get("timestamp", 0) or 0 for m in hist), default=0)
     ler_fotos.grupos_diario = grupos_diario
     if ler_fotos.ultima:
@@ -470,12 +496,26 @@ def ler_fotos(vistas):
         )
         if eh_midia:
             fotos += 1
-            try:
+            mid = str(m.get("idMessage") or "")
+            memo = LIDAS.get(mid) if mid and not nome_arq.endswith(".xml") else None
+            if memo is not None:
+                # foto já lida numa rodada anterior: usa o resultado guardado (não baixa nem lê de novo)
+                chaves += memo.get("c", [])
+                nums_ocr = set(memo.get("n", []))
+                if memo.get("outra"):
+                    outras += 1
+                    outras_detalhes.append(memo.get("info", ""))
+                    continue
+                if not chaves:
+                    candidatas.append((ts, f"{quando:%d/%m %H:%M} ({quem})", sorted(nums_ocr), quando, quem))
+            else:
+              try:
                 conteudo = baixar_midia(m)
                 if not conteudo:
                     erros.append(f"{quando:%d/%m %H:%M} {quem}: arquivo sem link de download")
                     continue
-                if nome_arq.endswith(".xml") or conteudo[:200].lstrip().startswith(b"<"):
+                eh_xml = nome_arq.endswith(".xml") or conteudo[:200].lstrip().startswith(b"<")
+                if eh_xml:
                     ch = re.findall(rb"<chNFe>(\d{44})</chNFe>", conteudo) or re.findall(rb'Id="NFe(\d{44})"', conteudo)
                     for c in ch:
                         c = c.decode()
@@ -494,10 +534,14 @@ def ler_fotos(vistas):
                             info_img = f"{quando:%d/%m %H:%M} ({quem}) · {len(conteudo)//1024}KB" + (f' · "{trecho}"' if trecho else " · sem texto")
                             outras_detalhes.append(info_img)
                             print(f"  [ignorada - não parece nota] {info_img}")
+                            if mid:
+                                LIDAS[mid] = {"outra": 1, "info": info_img}
                             continue
-            except Exception as e:
+                if mid and not eh_xml:
+                    LIDAS[mid] = {"c": list(dict.fromkeys(chaves)), "n": sorted(nums_ocr)}
+              except Exception as e:
                 erros.append(f"{quando:%d/%m %H:%M} {quem}: {e}")
-            if not chaves:
+              if not chaves:
                 candidatas.append((ts, f"{quando:%d/%m %H:%M} ({quem})", sorted(nums_ocr), quando, quem))
         if chaves:
             lidas_ts.append(ts)
@@ -659,14 +703,18 @@ def ler_fotos_site(notas, gravar_status=True):
 
 
 def modo_retorno():
-    """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá."""
-    if not os.path.exists("site_notas.json"):
-        print("Sem fotos do site nesta rodada.")
-        return
-    with open("site_notas.json", encoding="utf-8") as f:
-        mapa = json.load(f)
+    """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá
+    (e avisa que a rodada acabou: se chegou foto nova no meio, o site chama a próxima rodada na hora)."""
+    mapa = []
+    if os.path.exists("site_notas.json"):
+        with open("site_notas.json", encoding="utf-8") as f:
+            mapa = json.load(f) or []
     if not mapa:
         print("Sem fotos do site nesta rodada.")
+        try:
+            site("POST", "/api/robo/notas-fotos", {"itens": [], "fim": True})
+        except Exception as e:
+            print("Aviso: não consegui avisar o site:", e)
         return
     res = []
     if os.path.exists("auto.json"):
@@ -710,7 +758,12 @@ def modo_retorno():
             avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô ({r.get('etapa') or 'em andamento'})."})
     for a in avisos:
         print(" ", a["status"], "·", a["detalhe"])
-    site_avisar(avisos)
+    try:
+        r = site("POST", "/api/robo/notas-fotos", {"itens": avisos, "fim": True}) or {}
+        if r.get("redisparou"):
+            print("Chegou foto nova durante a rodada: o site já chamou a próxima.")
+    except Exception as e:
+        print("Aviso: não consegui avisar o site:", e)
 
 
 def exigir_grupo():
