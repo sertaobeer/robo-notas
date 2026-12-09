@@ -54,11 +54,23 @@ jobs:
           key: robo-dados-${{ github.run_id }}
           restore-keys: robo-dados-
  
+      # guarda entre as rodadas o que é baixado da internet (programas do Python e o navegador): rodada mais rápida
+      - name: Recuperar os programas já baixados
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/ms-playwright
+          key: programas-v1-pw1.49.1
+
       - name: Instalar o leitor de código de barras
         run: |
-          pip install --quiet zxing-cpp pillow pymupdf
+          pip install --quiet zxing-cpp pillow pymupdf cryptography lxml requests certifi
           # leitor de texto (OCR) com dicionário português: lê chave/número mesmo quando o código de barras falha
-          sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por > /dev/null || echo "tesseract não instalou – sigo sem OCR"
+          # (tenta sem "apt-get update", que é a parte lenta; só atualiza a lista se precisar)
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-por > /dev/null 2>&1 \
+            || (sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-por > /dev/null) \
+            || echo "tesseract não instalou – sigo sem OCR"
  
       - uses: actions/setup-node@v4
         if: contains(fromJSON('["status","mapear","mapear_xml","lancar","auto","teste_precos"]'), env.MODO_ESCOLHIDO)
@@ -129,7 +141,6 @@ jobs:
           CERT_A1_SENHA: ${{ secrets.CERT_A1_SENHA }}
           CNPJ_LOJA: "37464507000378"
         run: |
-          pip install --quiet cryptography lxml requests certifi
           python3 sefaz_xml.py || echo "A SEFAZ falhou nesta rodada – sigo pelo Linx"
 
       - name: Lançar as notas da fila
