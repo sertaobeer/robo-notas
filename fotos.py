@@ -391,6 +391,26 @@ def modo_grupos():
 
 ARQ_LIDAS = os.path.join("dados", "fotos_lidas.json")
 LIDAS = {}
+# notas que o robô JÁ CONFIRMOU lançadas no Linx (chave → data). Fica guardado entre as rodadas:
+# assim uma nota antiga (ex.: de novembro) não volta para a fila nem é conferida de novo no Linx a cada rodada.
+ARQ_JA = os.path.join("dados", "ja_lancadas.json")
+
+
+def ja_carregar():
+    try:
+        with open(ARQ_JA, encoding="utf-8") as f:
+            return json.load(f) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ja_salvar(ja):
+    corte = (datetime.now(FUSO) - timedelta(days=180)).strftime("%Y-%m-%d")
+    ja = {c: d for c, d in ja.items() if len(c) == 44 and c.isdigit() and str(d)[:10] >= corte}
+    os.makedirs("dados", exist_ok=True)
+    with open(ARQ_JA, "w", encoding="utf-8") as f:
+        json.dump(ja, f)
+    return ja
 
 
 def ler_fotos(vistas):
@@ -709,6 +729,21 @@ def modo_retorno():
     if os.path.exists("site_notas.json"):
         with open("site_notas.json", encoding="utf-8") as f:
             mapa = json.load(f) or []
+    ja = ja_carregar()
+    hoje_s = datetime.now(FUSO).strftime("%Y-%m-%d")
+    try:
+        with open("auto.json", encoding="utf-8") as f:
+            res0 = json.load(f) or []
+        novas = 0
+        for x in res0:
+            c = str(x.get("chave") or "")
+            if len(c) == 44 and (x.get("gravada") or x.get("etapa") == "já lançada") and c not in ja:
+                ja[c] = hoje_s
+                novas += 1
+        ja_salvar(ja)
+        print(f"Memória de notas já lançadas: {len(ja)} (+{novas} nesta rodada)")
+    except (OSError, ValueError):
+        pass
     if not mapa:
         print("Sem fotos do site nesta rodada.")
         try:
@@ -732,7 +767,7 @@ def modo_retorno():
         ch, num = m["chave"], str(int(m["chave"][25:34]))
         info = descrever(ch)
         nome = f"{info['fornecedor']} – nota nº {info['numero']}"
-        if ch in lancadas:
+        if ch in lancadas or ch in ja:
             avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já está lançada no Linx ✓"})
             continue
         r = next((x for x in res if str(x.get("nota") or "").lstrip("0") == num), None)
@@ -934,13 +969,19 @@ def modo_status(so_fila=False):
         sem_codigo = len(ainda_ilegiveis)
     print(f"Fotos sem código resolvidas pelo número no texto: {resgatadas} · continuam ilegíveis: {sem_codigo}")
 
+    ja = ja_carregar()
+    hoje_s = hoje.strftime("%Y-%m-%d")
+
     def lancada(info):
+        if info["chave"] in ja:
+            return {"numero": info["chave"][25:34], "entrada": "", "memoria": True}
         num = str(int(info["chave"][25:34]))
         if pend_nums is not None and num in pend_nums:
             return None
         for l in lanc:
             try:
                 if int(l["numero"]) == int(info["chave"][25:34]) and str(int(l["serie"] or 0)) == info["serie"] and _mesmo_fornecedor(info, l["remetente"]):
+                    ja[info["chave"]] = hoje_s
                     return l
             except ValueError:
                 continue
@@ -956,6 +997,11 @@ def modo_status(so_fila=False):
         else:
             pendentes.append(n)
 
+    try:
+        ja_salvar(ja)
+        print(f"Notas já lançadas guardadas na memória: {len(ja)} (não voltam para a fila)")
+    except OSError as e:
+        print("Aviso: não consegui guardar a memória de notas lançadas:", e)
     fotografadas = set(notas)
     sem_foto = []
     for c, m in manifesto.items():

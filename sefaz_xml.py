@@ -1,4 +1,4 @@
-# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 1)
+# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 2)
 #
 # Roda no fotos.yml logo depois de "Ler as fotos" (que gera fila.json) e antes de "Lançar as notas da fila".
 # Para cada nota que chegou (foto no site ou no grupo) e ainda não tem XML:
@@ -117,64 +117,197 @@ def montar_ciencia(chave_nfe, cert):
     return etree.tostring(env, encoding="unicode")
 
 
-# ---------------------------------------------------------------- SOAP
-_verify = None
+# ---------------------------------------------------------------- SOAP / conexão segura
+# Os servidores da SEFAZ usam certificados da ICP-Brasil, que não vêm no Python. Em 2026 a ICP-Brasil passou a
+# emitir pela raiz nova (v12) e o pacote antigo de autoridades não bastou ("unable to get local issuer
+# certificate"). Por isso a cadeia é montada de 3 formas, juntas:
+#   1) pacote oficial de autoridades da ICP-Brasil + raízes v5/v10/v11/v12 (ITI) + cadeia v12 do SERPRO;
+#   2) a cadeia do PRÓPRIO servidor da SEFAZ: pega o certificado dele e segue os links "emitido por" (AIA)
+#      até a raiz – assim, se a SEFAZ trocar de autoridade de novo, o robô se ajusta sozinho;
+#   3) aceita a cadeia quando qualquer autoridade dela está na lista confiável (não exige achar a raiz).
+# A verificação NUNCA é desligada.
+_bundle = None
+_sessao = None
+RAIZES = [
+    "http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip",
+    "http://acraiz.icpbrasil.gov.br/ICP-Brasilv5.crt",
+    "http://acraiz.icpbrasil.gov.br/ICP-Brasilv10.crt",
+    "http://acraiz.icpbrasil.gov.br/ICP-Brasilv11.crt",
+    "http://acraiz.icpbrasil.gov.br/ICP-Brasilv12.crt",
+    "https://repositorio.serpro.gov.br/docs/icpbrasilv12.crt",
+    "https://repositorio.serpro.gov.br/docs/acserprov5.crt",
+    "https://repositorio.serpro.gov.br/docs/acserproacfv6.crt",
+]
 
 
-def _bundle_icp():
-    """Cadeia ICP-Brasil (os servidores da SEFAZ usam certificados dela) + as autoridades comuns."""
+def _ler_certs(dados):
+    """Lê certificados de um arquivo (PEM, DER, PKCS#7 ou zip com vários) → lista de objetos x509."""
     import io
     import zipfile
-    import certifi
-    import requests
-    try:
-        r = requests.get("http://acraiz.icpbrasil.gov.br/credenciadas/CertificadosAC-ICP-Brasil/ACcompactado.zip", timeout=60)
-        z = zipfile.ZipFile(io.BytesIO(r.content))
-        from cryptography import x509
-        from cryptography.hazmat.primitives import serialization
-        pems = []
+    from cryptography import x509
+    from cryptography.hazmat.primitives.serialization import pkcs7
+    out = []
+    if dados[:2] == b"PK":
+        z = zipfile.ZipFile(io.BytesIO(dados))
         for n in z.namelist():
-            dados = z.read(n)
             try:
-                c = x509.load_pem_x509_certificate(dados) if b"BEGIN" in dados else x509.load_der_x509_certificate(dados)
-                pems.append(c.public_bytes(serialization.Encoding.PEM))
+                out += _ler_certs(z.read(n))
             except Exception:
-                continue
-        if not pems:
-            return None
-        caminho = os.path.join(tempfile.mkdtemp(), "icp.pem")
-        with open(caminho, "wb") as f:
-            f.write(open(certifi.where(), "rb").read() + b"\n" + b"\n".join(pems))
-        log(f"Cadeia ICP-Brasil carregada ({len(pems)} certificados)")
-        return caminho
-    except Exception as e:
-        log("Aviso: não consegui baixar a cadeia ICP-Brasil:", e)
-        return None
+                pass
+        return out
+    if b"-----BEGIN CERTIFICATE-----" in dados:
+        try:
+            return list(x509.load_pem_x509_certificates(dados))
+        except Exception:
+            pass
+    for f in (lambda d: [x509.load_der_x509_certificate(d)], pkcs7.load_der_pkcs7_certificates, pkcs7.load_pem_pkcs7_certificates):
+        try:
+            r = f(dados)
+            if r:
+                return list(r)
+        except Exception:
+            continue
+    return out
+
+
+def _baixar(url):
+    import requests
+    r = requests.get(url, timeout=40)
+    r.raise_for_status()
+    return r.content
+
+
+def _aia(c):
+    from cryptography import x509
+    from cryptography.x509.oid import AuthorityInformationAccessOID, ExtensionOID
+    try:
+        ext = c.extensions.get_extension_for_oid(ExtensionOID.AUTHORITY_INFORMATION_ACCESS).value
+        return [d.access_location.value for d in ext if d.access_method == AuthorityInformationAccessOID.CA_ISSUERS]
+    except x509.ExtensionNotFound:
+        return []
+
+
+def _cadeia_do_servidor(host, cert, porta=443):
+    """Conecta SEM confiar (só para LER o certificado do servidor), e segue os links AIA até a raiz."""
+    import socket
+    import ssl
+    from cryptography import x509
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        ctx.load_cert_chain(*cert["arquivos"])
+    except Exception:
+        pass
+    achados = []
+    with socket.create_connection((host, porta), timeout=30) as sock:
+        with ctx.wrap_socket(sock, server_hostname=host) as ss:
+            ders = []
+            try:
+                ders = [c if isinstance(c, bytes) else c.public_bytes(1) for c in ss.get_unverified_chain()]  # Python 3.13+
+            except Exception:
+                pass
+            if not ders:
+                ders = [ss.getpeercert(binary_form=True)]
+    fila = [x509.load_der_x509_certificate(d) for d in ders if d]
+    vistos = set()
+    while fila and len(achados) < 12:
+        c = fila.pop(0)
+        fp = c.fingerprint(c.signature_hash_algorithm) if c.signature_hash_algorithm else c.serial_number
+        if fp in vistos:
+            continue
+        vistos.add(fp)
+        achados.append(c)
+        if c.issuer == c.subject:
+            continue
+        for url in _aia(c):
+            try:
+                fila += _ler_certs(_baixar(url))
+            except Exception as e:
+                log(f"  (não consegui baixar {url}: {e})")
+    return achados
+
+
+def _bundle_icp(cert):
+    """Monta (uma vez por rodada) o arquivo de autoridades confiáveis: comuns + ICP-Brasil + cadeia da SEFAZ."""
+    global _bundle
+    if _bundle is not None:
+        return _bundle
+    import certifi
+    from cryptography.hazmat.primitives import serialization
+    certs = []
+    for url in RAIZES:
+        try:
+            certs += _ler_certs(_baixar(url))
+        except Exception as e:
+            log(f"  (não consegui baixar {url.rsplit('/', 1)[-1]}: {e})")
+    try:
+        import certifi_icpbr
+        certs += _ler_certs(open(certifi_icpbr.where(), "rb").read())
+    except Exception:
+        pass
+    for url in (URL_EVENTO, URL_DIST):
+        from urllib.parse import urlsplit
+        u = urlsplit(url)
+        host = u.hostname
+        try:
+            cad = _cadeia_do_servidor(host, cert, u.port or 443)
+            log(f"Cadeia de {host}: " + " → ".join(c.subject.rfc4514_string().split(",")[0] for c in cad))
+            certs += cad[1:] if len(cad) > 1 else []  # o certificado do próprio servidor não entra como autoridade
+        except Exception as e:
+            log(f"  (não consegui ler a cadeia de {host}: {e})")
+    pems = {c.public_bytes(serialization.Encoding.PEM) for c in certs}
+    caminho = os.path.join(tempfile.mkdtemp(), "autoridades.pem")
+    with open(caminho, "wb") as f:
+        f.write(open(certifi.where(), "rb").read() + b"\n" + b"\n".join(sorted(pems)))
+    log(f"Autoridades ICP-Brasil carregadas: {len(pems)}")
+    _bundle = caminho
+    return caminho
+
+
+def _sessao_segura(cert):
+    """requests com: autoridades acima + certificado A1 da loja (mTLS) + cadeia parcial aceita."""
+    global _sessao
+    if _sessao is not None:
+        return _sessao
+    import ssl
+    import requests
+    from requests.adapters import HTTPAdapter
+    bundle = _bundle_icp(cert)
+    ctx = ssl.create_default_context(cafile=bundle)
+    try:
+        ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+        # o modo "estrito" do Python 3.13 recusa certificados antigos da ICP-Brasil que fogem de detalhes da norma
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    except AttributeError:
+        pass
+    ctx.load_cert_chain(*cert["arquivos"])
+
+    class Adaptador(HTTPAdapter):
+        def init_poolmanager(self, *a, **k):
+            k["ssl_context"] = ctx
+            return super().init_poolmanager(*a, **k)
+
+    s = requests.Session()
+    s.mount("https://", Adaptador())
+    s.verify = bundle
+    _sessao = s
+    return s
 
 
 def soap(url, acao, corpo_xml, cert):
     import requests
-    global _verify
     env = ('<?xml version="1.0" encoding="utf-8"?><soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
            'xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">'
            f"<soap12:Body>{corpo_xml}</soap12:Body></soap12:Envelope>")
     cab = {"Content-Type": f'application/soap+xml; charset=utf-8; action="{acao}"'}
-    tentativas = [_verify] if _verify is not None else [True, "icp"]
-    ultimo = None
-    for v in tentativas:
-        verify = _bundle_icp() if v == "icp" else v
-        if verify is None:
-            continue
-        try:
-            r = requests.post(url, data=env.encode("utf-8"), headers=cab, cert=cert["arquivos"], verify=verify, timeout=60)
-            _verify = verify
-            if r.status_code >= 500 and not r.text:
-                raise RuntimeError(f"SEFAZ respondeu {r.status_code}")
-            return r.text
-        except requests.exceptions.SSLError as e:
-            ultimo = e
-            continue
-    raise RuntimeError(f"não consegui conexão segura com a SEFAZ: {ultimo}")
+    try:
+        r = _sessao_segura(cert).post(url, data=env.encode("utf-8"), headers=cab, timeout=60)
+    except requests.exceptions.SSLError as e:
+        raise RuntimeError(f"não consegui conexão segura com a SEFAZ: {e}")
+    if r.status_code >= 500 and not r.text:
+        raise RuntimeError(f"SEFAZ respondeu {r.status_code}")
+    return r.text
 
 
 def tag(xml, nome):

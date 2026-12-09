@@ -622,7 +622,20 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       // o Linx só tem o resumo da nota: faz a Ciência da Operação, pede o XML e procura de novo
       await fecharBuscarArquivo(nav);
       await fr.evaluate(() => document.getElementById("dToolbar_lnkCancela").click()).catch(() => {});
-      const feito = await cienciaPelaManifestacao(nav, foto, chave);
+      let feito;
+      try {
+        feito = await cienciaPelaManifestacao(nav, foto, chave);
+      } catch (eM) {
+        // a nota ainda não chegou na Manifestação do Linx (o Linx leva de horas a dias): não é erro, é espera
+        await fecharAvisos(nav).catch(() => {});
+        res.etapa = "nota não está no Linx";
+        const temXml = fs.existsSync(path.join("xml_grupo", chave + ".xml"));
+        res.travas.push(temXml
+          ? `Tenho o XML da nota ${numeroAlvo} (SEFAZ), mas o Linx não aceitou pelo "Buscar Arquivo" e a nota ainda não está na Manifestação. Tento de novo na próxima rodada.`
+          : `O XML da nota ${numeroAlvo} ainda não chegou (nem pela SEFAZ nem pelo Linx). Tento de novo na próxima rodada.`);
+        res.avisos.push("Manifestação do Linx: " + String(eM && eM.message ? eM.message : eM));
+        return res;
+      }
       res.avisos.push(feito === "download" ? `A Ciência da nota ${numeroAlvo} já estava feita: pedi de novo o XML à SEFAZ pelo Linx (Download XML + Resync).` : `Fiz a Ciência da Operação da nota ${numeroAlvo} para o Linx baixar o XML.`);
       const r2 = await lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave, true);
       r2.avisos = [...res.avisos, ...(r2.avisos || [])];
@@ -1569,7 +1582,7 @@ export async function lerManifestacao() {
           if (nums.has(numX) || x.xml) { filaChecada.push(x); continue; }
           const ja = await lerLancadas(nav, foto, x.numero).catch(() => null);
           const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === numX && mesmoFornecedor(y.remetente, x.fornecedor));
-          if (achou) { auto.jaLancadas++; continue; }
+          if (achou) { auto.jaLancadas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: x.numero, fornecedor: x.fornecedor, entrada: achou.entrada, chave: x.chave || "" }); continue; }
           filaChecada.push(x); // não achou em "NF-e importar" nem lançada: mantém na fila
         }
         fila = filaChecada;
@@ -1582,7 +1595,7 @@ export async function lerManifestacao() {
       for (const v of [...verificar].reverse().slice(0, 15)) {
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
         const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
-        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
+        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada, chave: v.chave || "" }); continue; }
         if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
       }
       // notas que chegaram pela foto mas ainda não têm Ciência da Operação feita (fila.json: esperando_linx):
@@ -1592,7 +1605,7 @@ export async function lerManifestacao() {
         if (fila.some((x) => x.numero === v.numero)) continue;
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
         const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
-        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada }); continue; }
+        if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada, chave: v.chave || "" }); continue; }
         fila.push(v);
       }
       let lancadasAgora = 0;
@@ -1604,7 +1617,7 @@ export async function lerManifestacao() {
           const ja = await lerLancadas(nav, foto, item.numero).catch(() => null);
           const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(item.numero, 10)) && mesmoFornecedor(y.remetente, item.fornecedor));
           if (achou) {
-            auto.resultados.push({ nota: item.numero, fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
+            auto.resultados.push({ nota: item.numero, chave: item.chave || "", fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
             continue;
           }
           r1 = await lancarNota(nav, foto, item.numero, gravar, item.data, item.chave);
@@ -1621,6 +1634,7 @@ export async function lerManifestacao() {
         }
         r1.fornecedor = item.fornecedor;
         r1.chegou = item.data;
+        r1.chave = item.chave || "";
         if (item.por_texto) (r1.avisos = r1.avisos || []).push("A chegada desta nota foi avisada por mensagem de texto no grupo (sem foto) – confira.");
         if (item.por_ocr) (r1.avisos = r1.avisos || []).push("Achei esta nota por uma foto sem código de barras legível (li o número da nota no texto da foto) – confira se é a nota certa.");
         if ((r1.precos || []).length) aprenderPrecos(r1.precos);
@@ -1641,7 +1655,9 @@ export async function lerManifestacao() {
       }
     }
     // resultado de cada nota desta rodada, para o fotos.py contar ao site ("Lançar nota fiscal") o que aconteceu
-    if (auto) { try { fs.writeFileSync("auto.json", JSON.stringify((auto.resultados || []).map((x) => ({ nota: x.nota, etapa: x.etapa, gravada: !!x.gravada, travas: x.travas || [], erro: x.erro || "" })))); } catch (eA) { console.error("auto.json:", eA.message); } }
+    // auto.json: resultado de cada nota + as que o robô conferiu que JÁ estavam lançadas (o fotos.py guarda essas
+    // na memória dados/ja_lancadas.json e elas não voltam mais para a fila nem para a conferência)
+    if (auto) { try { fs.writeFileSync("auto.json", JSON.stringify([...(auto.resultados || []).map((x) => ({ nota: x.nota, chave: x.chave || "", etapa: x.etapa, gravada: !!x.gravada, travas: x.travas || [], erro: x.erro || "" })), ...(auto.conferidasLista || []).map((x) => ({ nota: x.numero, chave: x.chave || "", etapa: "já lançada", gravada: false, travas: [], erro: "" }))])); } catch (eA) { console.error("auto.json:", eA.message); } }
     if ((env.MODO || "").trim() === "lancar") {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
