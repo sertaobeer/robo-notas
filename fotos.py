@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 11)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 12)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -618,7 +618,9 @@ def ler_fotos_site(notas, gravar_status=True):
             dt = (dt if dt.tzinfo else dt.replace(tzinfo=FUSO)).astimezone(FUSO)  # o site grava a hora local (Fortaleza)
         except Exception:
             dt = datetime.now(FUSO)
-        quem = f"{it.get('por') or '?'} (site)"
+        quem = str(it.get("por") or "?")
+        if not quem.endswith("(grupo)"):
+            quem += " (site)"
         if not ch and it.get("dados"):
             try:
                 b = base64.b64decode(str(it["dados"]).split(",", 1)[-1])
@@ -928,6 +930,25 @@ def modo_status(so_fila=False):
                      for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] not in manifesto]
         with open("fila.json", "w", encoding="utf-8") as f:
             lancadas_site = [m["chave"] for m in site_mapa if m["chave"] in notas and lancada(notas[m["chave"]])]
+            # notas que chegaram pelo GRUPO também aparecem no site (mesma lista), e o site mostra se o grupo parou
+            ja_site = {m["chave"] for m in site_mapa}
+            do_grupo = []
+            for n in ordem:
+                if n["chave"] in ja_site or not n.get("valida", True):
+                    continue
+                do_grupo.append({"chave": n["chave"], "status": "lida", "quem": re.sub(r"\s*\((site|grupo)\)$", "", n.get("quem") or "grupo"),
+                                 "quando": n["dt"].strftime("%Y-%m-%dT%H:%M:%S"),
+                                 "detalhe": f"{_nome_curto(n['fornecedor'])} – nota nº {n['numero']}: na fila do robô."})
+                site_mapa.append({"id": None, "chave": n["chave"], "status": "lida"})
+            ult = getattr(ler_fotos, "ultima", 0)
+            try:
+                site("POST", "/api/robo/notas-fotos", {"itens": do_grupo[-40:], "grupo": {
+                    "ultima": datetime.fromtimestamp(ult, FUSO).strftime("%Y-%m-%dT%H:%M:%S") if ult else None,
+                    "avisos": avisos_grupo}})
+            except Exception as e:
+                print("Aviso: não consegui mandar as notas do grupo ao site:", e)
+            with open("site_notas.json", "w", encoding="utf-8") as fsn:
+                json.dump(site_mapa, fsn, ensure_ascii=False)
             json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando, "lancadas_site": lancadas_site,
                        "fotos": {"lidas": fotos, "sem_codigo": sem_codigo,
                                  "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None),
