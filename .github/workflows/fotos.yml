@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "auto = lança sozinho as notas que chegaram (foto no grupo) · teste_precos = manda no WhatsApp um exemplo da análise de preços · lancar = lança uma nota · status = relatório · testar/grupos/mapear/mapear_xml = testes (só leitura)"
+        description: "certificado = só confere o certificado A1 · auto = lança sozinho as notas que chegaram (foto no grupo) · teste_precos = manda no WhatsApp um exemplo da análise de preços · lancar = lança uma nota · status = relatório · testar/grupos/mapear/mapear_xml = testes (só leitura)"
         required: true
         default: auto
         type: choice
-        options: [auto, teste_precos, lancar, status, testar, grupos, mapear, mapear_xml]
+        options: [auto, teste_precos, lancar, status, testar, grupos, mapear, mapear_xml, certificado]
       nota:
         description: "só para o modo lancar: número da nota (ex.: 249289)"
         required: false
@@ -103,7 +103,7 @@ jobs:
           exit 1
  
       - name: Ler as fotos (relatório ou fila de lançamento)
-        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'mapear_xml' && env.MODO_ESCOLHIDO != 'lancar' && env.MODO_ESCOLHIDO != 'teste_precos'
+        if: env.MODO_ESCOLHIDO != 'mapear' && env.MODO_ESCOLHIDO != 'mapear_xml' && env.MODO_ESCOLHIDO != 'lancar' && env.MODO_ESCOLHIDO != 'teste_precos' && env.MODO_ESCOLHIDO != 'certificado'
         env:
           MODO: ${{ env.MODO_ESCOLHIDO == 'auto' && 'fila' || env.MODO_ESCOLHIDO }}
           API_URL: ${{ secrets.API_URL }}
@@ -116,8 +116,22 @@ jobs:
           EMAIL_USUARIO: ${{ secrets.EMAIL_USUARIO }}
           EMAIL_SENHA: ${{ secrets.EMAIL_SENHA }}
           CNPJ_LOJA: "37464507000378"
+          # fotos tiradas pelo botão "Lançar nota fiscal" do site de conferência
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: python3 fotos.py
  
+      - name: Baixar o XML das notas na SEFAZ (certificado A1)
+        if: env.MODO_ESCOLHIDO == 'auto' || env.MODO_ESCOLHIDO == 'certificado'
+        env:
+          MODO: ${{ env.MODO_ESCOLHIDO }}
+          CERT_A1_BASE64: ${{ secrets.CERT_A1_BASE64 }}
+          CERT_A1_SENHA: ${{ secrets.CERT_A1_SENHA }}
+          CNPJ_LOJA: "37464507000378"
+        run: |
+          pip install --quiet cryptography lxml requests certifi
+          python3 sefaz_xml.py || echo "A SEFAZ falhou nesta rodada – sigo pelo Linx"
+
       - name: Lançar as notas da fila
         if: env.MODO_ESCOLHIDO == 'auto'
         env:
@@ -140,6 +154,15 @@ jobs:
           done
           exit 1
  
+      - name: Contar ao site o que aconteceu com as fotos enviadas por lá
+        if: always() && env.MODO_ESCOLHIDO == 'auto'
+        env:
+          MODO: retorno
+          GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: python3 fotos.py || echo "não consegui avisar o site"
+
       - name: Guardar a memória do robô
         if: always()
         uses: actions/cache/save@v4
