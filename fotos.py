@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 10)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 11)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -27,6 +27,8 @@ TOKEN = (E.get("API_TOKEN") or "").strip()
 LEMBRETE = (E.get("LEMBRETE_ID") or "").strip()
 GRUPO = (E.get("GRUPO_FOTOS_ID") or "").strip()
 DIAS = int(E.get("DIAS_FOTOS") or "15")
+SITE = (E.get("SITE_URL") or "").strip().rstrip("/")
+ROBO_TOKEN = (E.get("ROBO_TOKEN") or "").strip()
 FUSO = timezone(timedelta(hours=-3))
 
 # CNPJ do emitente (dentro da chave) -> nome curto do fornecedor
@@ -573,6 +575,142 @@ def saude_grupo():
     return avisos
 
 
+# ---------- fotos tiradas pelo site ("Lançar nota fiscal") ----------
+def site(metodo, caminho, corpo=None):
+    """Chama o site de conferência (mesmo ROBO_TOKEN do robô do caixa). Devolve None se não estiver configurado."""
+    if not SITE or not ROBO_TOKEN:
+        return None
+    dados = json.dumps(corpo).encode() if corpo is not None else None
+    req = urllib.request.Request(SITE + caminho, data=dados, method=metodo,
+                                 headers={"Content-Type": "application/json", "x-robo-token": ROBO_TOKEN,
+                                          "User-Agent": "robo-notas"})
+    with urllib.request.urlopen(req, timeout=90) as r:
+        return json.loads(r.read().decode() or "null")
+
+
+def site_avisar(itens):
+    if not itens:
+        return
+    try:
+        site("POST", "/api/robo/notas-fotos", {"itens": itens})
+    except Exception as e:
+        print("Aviso: não consegui avisar o site:", e)
+
+
+def ler_fotos_site(notas, gravar_status=True):
+    """Lê as fotos de nota enviadas pelo botão "Lançar nota fiscal" do site e junta em `notas`
+    (como se tivessem chegado pelo grupo). Guarda em site_notas.json qual foto virou qual chave."""
+    import base64
+    try:
+        resp = site("GET", "/api/robo/notas-fotos")
+    except Exception as e:
+        print("Aviso: não consegui ler as fotos do site:", e)
+        return []
+    if resp is None:
+        print("Fotos do site: SITE_URL/ROBO_TOKEN não configurados neste passo – pulei")
+        return []
+    itens = resp.get("itens") or []
+    avisos, mapa = [], []
+    for it in itens:
+        ch = it.get("chave") or ""
+        try:
+            dt = datetime.fromisoformat(str(it.get("criadoEm")).replace("Z", "+00:00"))
+            dt = (dt if dt.tzinfo else dt.replace(tzinfo=FUSO)).astimezone(FUSO)  # o site grava a hora local (Fortaleza)
+        except Exception:
+            dt = datetime.now(FUSO)
+        quem = f"{it.get('por') or '?'} (site)"
+        if not ch and it.get("dados"):
+            try:
+                b = base64.b64decode(str(it["dados"]).split(",", 1)[-1])
+                achadas = ler_codigos(b)
+                if not achadas:
+                    achadas = ler_ocr(b)[0]
+                achadas = [c for c in achadas if dv_ok(c) and c[20:22] == "55"]
+            except Exception as e:
+                achadas = []
+                print(f"  foto do site {it.get('id')}: erro ao ler: {e}")
+            if achadas:
+                ch = achadas[0]
+                info = descrever(ch)
+                avisos.append({"id": it["id"], "status": "lida", "chave": ch,
+                               "detalhe": f"{info['fornecedor']} – nota nº {info['numero']}. Lançando no Linx…"})
+            else:
+                avisos.append({"id": it["id"], "status": "ilegivel",
+                               "detalhe": "Não consegui ler o código de barras. Tire outra foto mais de perto, com o código nítido e sem reflexo (ou digite a chave)."})
+                print(f"  foto do site {it.get('id')} ({quem}): ilegível")
+                continue
+        elif not ch:
+            continue
+        print(f"  foto do site {it.get('id')} ({quem}): chave {ch}")
+        mapa.append({"id": it["id"], "chave": ch, "status": it.get("status")})
+        if ch not in notas:
+            info = descrever(ch)
+            info.update(valida=dv_ok(ch) and info["modelo"] == "55", quem=quem, dt=dt,
+                        quando=f"{dt:%d/%m %H:%M}", no_linx=None, site_id=it["id"])
+            notas[ch] = info
+    print(f"Fotos do site: {len(itens)} na fila · com chave: {len(mapa)}")
+    with open("site_notas.json", "w", encoding="utf-8") as f:
+        json.dump(mapa, f, ensure_ascii=False)
+    if gravar_status:
+        site_avisar(avisos)
+    return mapa
+
+
+def modo_retorno():
+    """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá."""
+    if not os.path.exists("site_notas.json"):
+        print("Sem fotos do site nesta rodada.")
+        return
+    with open("site_notas.json", encoding="utf-8") as f:
+        mapa = json.load(f)
+    if not mapa:
+        print("Sem fotos do site nesta rodada.")
+        return
+    res = []
+    if os.path.exists("auto.json"):
+        with open("auto.json", encoding="utf-8") as f:
+            res = json.load(f) or []
+    fila = {}
+    if os.path.exists("fila.json"):
+        with open("fila.json", encoding="utf-8") as f:
+            fila = json.load(f) or {}
+    lancadas = set(fila.get("lancadas_site") or [])
+    esperando = {x.get("chave") for x in (fila.get("esperando_linx") or [])}
+    gravar = (E.get("GRAVAR") or "").strip() == "sim"
+    avisos = []
+    for m in mapa:
+        ch, num = m["chave"], str(int(m["chave"][25:34]))
+        info = descrever(ch)
+        nome = f"{info['fornecedor']} – nota nº {info['numero']}"
+        if ch in lancadas:
+            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já está lançada no Linx ✓"})
+            continue
+        r = next((x for x in res if str(x.get("nota") or "").lstrip("0") == num), None)
+        if r is None:
+            if ch in esperando:
+                avisos.append({"id": m["id"], "status": "esperando", "chave": ch,
+                               "detalhe": f"{nome}: ainda não apareceu no Linx (a SEFAZ libera em algumas horas). O robô tenta de novo sozinho."})
+            elif m.get("status") == "nova":
+                avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô."})
+            continue
+        travas = "; ".join(r.get("travas") or [])[:300]
+        if r.get("gravada") or (r.get("etapa") == "já lançada"):
+            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: lançada no Linx ✓"})
+        elif r.get("erro"):
+            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: erro – {str(r['erro'])[:250]}. O robô tenta de novo no próximo horário."})
+        elif travas and re.search(r"(?i)xml|ci[eê]ncia|sefaz|resumo", travas):
+            avisos.append({"id": m["id"], "status": "esperando", "chave": ch, "detalhe": f"{nome}: esperando a SEFAZ liberar o XML. O robô tenta de novo sozinho."})
+        elif travas:
+            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: o robô não gravou – {travas}"})
+        elif not gravar:
+            avisos.append({"id": m["id"], "status": "ensaio", "chave": ch, "detalhe": f"{nome}: ensaio feito (nada gravado)."})
+        else:
+            avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô ({r.get('etapa') or 'em andamento'})."})
+    for a in avisos:
+        print(" ", a["status"], "·", a["detalhe"])
+    site_avisar(avisos)
+
+
 def exigir_grupo():
     if not GRUPO.endswith("@g.us"):
         raise SystemExit("ERRO: cadastre o segredo GRUPO_FOTOS_ID com o código do grupo (termina em @g.us). Rode antes o modo 'grupos'.")
@@ -588,6 +726,7 @@ def carregar_vistas():
 def modo_testar():
     exigir_grupo()
     notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    ler_fotos_site(notas, gravar_status=False)
     avisos = saude_grupo()
     linhas = [f"🧪 *Teste · leitura das fotos de nota* (últimos {DIAS} dias)", ""]
     if not notas:
@@ -597,7 +736,7 @@ def modo_testar():
             linhas.append(f"⚠️ Código lido mas inválido (foto de {n['quem']}, {n['quando']}) – ignorado.")
             continue
         linhas.append(f"• *{n['fornecedor']}* – nota nº {n['numero']} (série {n['serie']}), emitida em {n['aamm']}")
-        linhas.append(f"  Foto: {n['quando']} por {n['quem']}")
+        linhas.append(f"  Foto: {n['quando']} por {n['quem']}" + (" pelo site" if n.get("site_id") and "(site)" not in n["quem"] else ""))
         if n["no_linx"]:
             dia = n["no_linx"][:10].split("-")
             linhas.append(f"  ✅ Já aparece na Manifestação do Linx (desde {dia[2]}/{dia[1]})")
@@ -648,7 +787,13 @@ def modo_status(so_fila=False):
         linx = json.load(f)
     manifesto = {n["chave"]: n for n in (linx.get("manifesto") or [])}
     lanc = (linx.get("lancadas") or {}).get("lista") or []
-    notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    try:
+        notas, fotos, sem_codigo, erros = ler_fotos(carregar_vistas())
+    except BaseException as e:
+        # WhatsApp (Green API) fora do ar não pode travar as fotos enviadas pelo site
+        print("Aviso: não consegui ler o grupo do WhatsApp:", e)
+        notas, fotos, sem_codigo, erros = {}, 0, 0, [str(e)[:200]]
+    site_mapa = ler_fotos_site(notas)
     avisos_grupo = saude_grupo()
     if avisos_grupo and LEMBRETE:
         try:
@@ -777,10 +922,13 @@ def modo_status(so_fila=False):
         fila = [item(n) | marca(n) for n in ordem if na_fila_linx(n) or item(n)["xml"]]
         fila += [x for x in extra_fila if not any(f["numero"] == x["numero"] for f in fila)]
         verificar = [item(n) for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] in manifesto]
-        esperando = [{"numero": n["numero"], "fornecedor": _nome_curto(n["fornecedor"]), "data": f"{n['dt']:%d/%m}", "chave": n["chave"]}
+        # número sem ponto ("18004", não "18.004": o robô lia como nota 18) e data completa (vira a data de entrada no Linx)
+        esperando = [{"numero": str(int(n["chave"][25:34])), "serie": n["serie"], "fornecedor": _nome_curto(n["fornecedor"]),
+                      "data": f"{n['dt']:%d/%m/%Y %H:%M}", "chave": n["chave"], "quem": n["quem"]}
                      for n in ordem if not na_fila_linx(n) and not item(n)["xml"] and n["chave"] not in manifesto]
         with open("fila.json", "w", encoding="utf-8") as f:
-            json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando,
+            lancadas_site = [m["chave"] for m in site_mapa if m["chave"] in notas and lancada(notas[m["chave"]])]
+            json.dump({"fila": fila, "verificar": verificar, "esperando_linx": esperando, "lancadas_site": lancadas_site,
                        "fotos": {"lidas": fotos, "sem_codigo": sem_codigo,
                                  "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None),
                                  "email": email_info, "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
@@ -834,5 +982,7 @@ if __name__ == "__main__":
         modo_status()
     elif MODO == "fila":
         modo_status(so_fila=True)
+    elif MODO == "retorno":
+        modo_retorno()
     else:
         raise SystemExit(f"ERRO: modo desconhecido: {MODO}")

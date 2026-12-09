@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 39)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 40)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1640,6 +1640,8 @@ export async function lerManifestacao() {
         }
       }
     }
+    // resultado de cada nota desta rodada, para o fotos.py contar ao site ("Lançar nota fiscal") o que aconteceu
+    if (auto) { try { fs.writeFileSync("auto.json", JSON.stringify((auto.resultados || []).map((x) => ({ nota: x.nota, etapa: x.etapa, gravada: !!x.gravada, travas: x.travas || [], erro: x.erro || "" })))); } catch (eA) { console.error("auto.json:", eA.message); } }
     if ((env.MODO || "").trim() === "lancar") {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
