@@ -1,4 +1,4 @@
-# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 3)
+# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 5)
 #
 # Roda no fotos.yml logo depois de "Ler as fotos" (que gera fila.json) e antes de "Lançar as notas da fila".
 # Para cada nota que chegou (foto no site ou no grupo) e ainda não tem XML:
@@ -104,6 +104,30 @@ def montar_ciencia(chave_nfe, cert):
     lote = str(int(time.time()))[-15:]
     return (f'<envEvento xmlns="{NS_NFE}" versao="1.00"><idLote>{lote}</idLote>'
             f'<evento versao="1.00"><infEvento Id="{id_}">{corpo}</infEvento>{assinatura}</evento></envEvento>')
+
+
+def autoteste_assinatura(xml, cert):
+    """Confere a assinatura ANTES de mandar à SEFAZ, com ferramentas independentes de quem montou:
+    o resumo do infEvento é recalculado pelo canonicalizador da biblioteca padrão do Python e a assinatura
+    é conferida com a chave pública do certificado. Se não bater, não gasta consulta na SEFAZ."""
+    import xml.etree.ElementTree as ET
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    NF, DS = "{%s}" % NS_NFE, "{%s}" % NS_DS
+    raiz = ET.fromstring(xml)
+    inf = re.search(r"<infEvento [^>]*>.*?</infEvento>", xml, re.S).group(0)
+    inf = inf.replace("<infEvento ", f'<infEvento xmlns="{NS_NFE}" ', 1)
+    calc = base64.b64encode(hashlib.sha1(ET.canonicalize(inf).encode("utf-8")).digest()).decode()
+    if calc != raiz.find(f".//{DS}DigestValue").text:
+        raise RuntimeError("resumo (DigestValue) não confere")
+    si = re.search(r"<SignedInfo>(.*?)</SignedInfo>", xml, re.S).group(1)
+    si = ET.canonicalize(f'<SignedInfo xmlns="{NS_DS}">{si}</SignedInfo>')
+    pub = x509.load_der_x509_certificate(base64.b64decode(cert["cert_b64"])).public_key()
+    pub.verify(base64.b64decode(raiz.find(f".//{DS}SignatureValue").text), si.encode("utf-8"), padding.PKCS1v15(), hashes.SHA1())
+    if raiz.find(f".//{NF}evento/{DS}Signature") is None:
+        raise RuntimeError("Signature fora do <evento>")
+    return True
 
 
 # ---------------------------------------------------------------- SOAP / conexão segura
@@ -305,7 +329,9 @@ def tag(xml, nome):
 
 
 def ciencia(chave_nfe, cert):
-    corpo = (f'<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">{montar_ciencia(chave_nfe, cert)}</nfeDadosMsg>')
+    ev = montar_ciencia(chave_nfe, cert)
+    autoteste_assinatura(ev, cert)
+    corpo = (f'<nfeDadosMsg xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4">{ev}</nfeDadosMsg>')
     resp = soap(URL_EVENTO, "http://www.portalfiscal.inf.br/nfe/wsdl/NFeRecepcaoEvento4/nfeRecepcaoEvento", corpo, cert)
     ret = tag(resp, "retEvento") or resp
     cs, mot = tag(ret, "cStat"), tag(ret, "xMotivo")
@@ -352,7 +378,50 @@ def salvar_controle(c):
 
 
 # ---------------------------------------------------------------- principal
+def xml_bom(xml):
+    """XML completo da NF-e (com produtos e protocolo de autorização), não só o resumo."""
+    return bool(xml) and "<infNFe" in xml and "<det " in xml and "<protNFe" in xml
+
+
+def baixar_consultadanfe(chave):
+    """API pública do consultadanfe.com (sem cadastro): POST /api/v1/consulta {"chave"} → xml_base64.
+    Limites deles: 60/min por IP, só notas do mês atual (e do anterior até o dia 14). Uso leve: uma por nota."""
+    import requests
+    r = requests.post("https://consultadanfe.com/api/v1/consulta", json={"chave": chave}, timeout=60,
+                      headers={"User-Agent": "robo-notas/1.0"})
+    try:
+        j = r.json()
+    except ValueError:
+        j = {}
+    if r.status_code == 200 and j.get("xml_base64"):
+        xml = base64.b64decode(j["xml_base64"]).decode("utf-8", "replace")
+        return xml, "ok"
+    return None, f"{r.status_code} {j.get('status') or j.get('erro') or j.get('error') or r.text[:120]}"
+
+
+def mover_para_fila(F, obtidas, origem):
+    """Nota com XML vai para a fila de lançamento (o robo.mjs sobe o XML pelo "Buscar Arquivo")."""
+    fila = F.get("fila") or []
+    for lista in ("fila", "verificar", "esperando_linx"):
+        for x in F.get(lista) or []:
+            if x.get("chave") in obtidas:
+                x["xml"] = True
+    for lista in ("esperando_linx", "verificar"):
+        resto = []
+        for x in F.get(lista) or []:
+            if x.get("chave") in obtidas and not any(y.get("chave") == x.get("chave") for y in fila):
+                fila.append(x)
+            elif x.get("chave") not in obtidas:
+                resto.append(x)
+        F[lista] = resto
+    F["fila"] = fila
+    F[origem] = (F.get(origem) or []) + list(obtidas)
+    with open("fila.json", "w", encoding="utf-8") as f:
+        json.dump(F, f, ensure_ascii=False, indent=1)
+
+
 def main():
+    log("sefaz_xml versão 5 (1º consultadanfe.com, depois SEFAZ com o certificado)")
     if (E.get("MODO") or "").strip() == "certificado":
         # teste: só abre o certificado e mostra de quem é e quando vence (não consulta nada na SEFAZ)
         if not carregar_certificado():
@@ -362,26 +431,16 @@ def main():
     if not os.path.exists("fila.json"):
         log("Sem fila.json (a leitura das fotos não rodou): nada a fazer.")
         return
-    try:
-        cert = carregar_certificado()
-    except SystemExit:
-        raise
-    except Exception as e:
-        log(f"ERRO ao abrir o certificado (senha errada ou arquivo inválido?): {e}")
-        return
-    if not cert:
-        log("Sem certificado A1 (segredos CERT_A1_BASE64/CERT_A1_SENHA): o XML continua vindo só pela Manifestação do Linx.")
-        return
     with open("fila.json", encoding="utf-8") as f:
         F = json.load(f)
     os.makedirs("xml_grupo", exist_ok=True)
     tem_xml = lambda c: os.path.exists(os.path.join("xml_grupo", c + ".xml"))
-    # mais recentes primeiro: quem acabou de chegar é quem a loja quer ver lançado
     try:
         with open(os.path.join("dados", "ja_lancadas.json"), encoding="utf-8") as fj:
             ja = set(json.load(fj) or {})
     except (OSError, ValueError):
         ja = set()
+    # mais recentes primeiro: quem acabou de chegar é quem a loja quer ver lançado
     alvos = []
     for lista in ("esperando_linx", "fila", "verificar"):
         for x in reversed(F.get(lista) or []):
@@ -390,6 +449,50 @@ def main():
                 alvos.append(c)
     log(f"Notas sem XML: {len(alvos)}")
     if not alvos:
+        return
+
+    # 1) consultadanfe.com: rápido, sem certificado e sem esperar Ciência
+    if (E.get("USAR_CONSULTADANFE") or "sim").strip() != "nao":
+        pegas = []
+        for c in alvos[:20]:
+            num = int(c[25:34])
+            try:
+                xml, st = baixar_consultadanfe(c)
+                if xml_bom(xml):
+                    with open(os.path.join("xml_grupo", c + ".xml"), "w", encoding="utf-8") as fx:
+                        fx.write(xml)
+                    pegas.append(c)
+                    log(f"  nota {num}: XML baixado do consultadanfe.com ✓" + ("" if "<Signature" in xml else " (sem assinatura digital)"))
+                elif xml:
+                    log(f"  nota {num}: consultadanfe.com mandou um XML incompleto (sem produtos ou sem protocolo) – não uso")
+                else:
+                    log(f"  nota {num}: consultadanfe.com não achou ({st})")
+            except Exception as e:
+                log(f"  nota {num}: erro no consultadanfe.com: {e}")
+            time.sleep(1.5)
+        if pegas:
+            mover_para_fila(F, pegas, "xml_consultadanfe")
+            alvos = [c for c in alvos if c not in pegas]
+        log(f"consultadanfe.com: {len(pegas)} XML baixado(s)")
+        if not alvos:
+            return
+
+    # 2) SEFAZ com o certificado A1 (Ciência da Operação + download)
+    try:
+        cert = carregar_certificado()
+    except SystemExit:
+        raise
+    except Exception as e:
+        log(f"ERRO ao abrir o certificado (senha errada ou arquivo inválido?): {e}")
+        return
+    if not cert:
+        log("Sem certificado A1 (segredos CERT_A1_BASE64/CERT_A1_SENHA): o resto continua vindo só pela Manifestação do Linx.")
+        return
+    try:
+        autoteste_assinatura(montar_ciencia("0" * 44, cert), cert)
+        log("Autoteste da assinatura: OK ✓")
+    except Exception as e:
+        log(f"ERRO: a assinatura não passou no autoteste ({e}) – não consulto a SEFAZ nesta rodada.")
         return
     C = ler_controle()
     if C.get("bloqueado_ate", 0) > time.time():
@@ -408,6 +511,9 @@ def main():
                 if ok:
                     C["ciencia"][c] = time.time()
                     time.sleep(3)
+                elif cs in ("297", "298"):
+                    log(f"  nota {num}: assinatura recusada – não gasto consulta com ela")
+                    continue
             cs, mot, xml, resumo = consultar(c, cert)
             C["consultas"].append(time.time())
             feitas += 1
@@ -431,24 +537,7 @@ def main():
     C["ciencia"] = {k: v for k, v in C["ciencia"].items() if time.time() - v < 90 * 86400}
     salvar_controle(C)
     if obtidas:
-        # nota com XML vai para a fila de lançamento (o robo.mjs sobe o XML pelo "Buscar Arquivo")
-        fila = F.get("fila") or []
-        for lista in ("fila", "verificar", "esperando_linx"):
-            for x in F.get(lista) or []:
-                if x.get("chave") in obtidas:
-                    x["xml"] = True
-        for lista in ("esperando_linx", "verificar"):
-            resto = []
-            for x in F.get(lista) or []:
-                if x.get("chave") in obtidas and not any(y.get("chave") == x.get("chave") for y in fila):
-                    fila.append(x)
-                elif x.get("chave") not in obtidas:
-                    resto.append(x)
-            F[lista] = resto
-        F["fila"] = fila
-        F["xml_sefaz"] = obtidas
-        with open("fila.json", "w", encoding="utf-8") as f:
-            json.dump(F, f, ensure_ascii=False, indent=1)
+        mover_para_fila(F, obtidas, "xml_sefaz")
     log(f"SEFAZ: {len(obtidas)} XML baixado(s) · {feitas} consulta(s) nesta rodada · {len(C['consultas'])} na última hora")
 
 
