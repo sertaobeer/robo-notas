@@ -685,7 +685,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   res.etapa = "ajustes";
  
   // conferir e completar cada item
-  const itens = await fr.evaluate((CFOP) => {
+  const lerItens = () => fr.evaluate((CFOP) => {
     const v = (id) => { const e = document.getElementById(id); return e ? String(e.value || "").trim() : ""; };
     const n = parseInt(v("txtNumeroTotalItens") || "0", 10);
     const out = [];
@@ -703,6 +703,50 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     }
     return { n, out, totalXml: (document.getElementById("spnImpNFeVeDoValLiq") || {}).innerText || "" };
   }, CFOP_POR_CST);
+  let itens = await lerItens();
+  // AUTOCORREÇÃO da associação: item sem produto, ou 2 itens diferentes da nota no MESMO produto do Linx →
+  // procura no Linx o produto pelo código de barras (EAN) que está na própria nota e associa sozinho.
+  {
+    const eanXml = {};
+    try {
+      if (chave && fs.existsSync(path.join("xml_grupo", chave + ".xml"))) {
+        const x = fs.readFileSync(path.join("xml_grupo", chave + ".xml"), "utf8");
+        for (const m of x.matchAll(/<det nItem="(\d+)">([\s\S]*?)<\/det>/g)) {
+          const e = (/<cEAN>(\d{8,14})<\/cEAN>/.exec(m[2]) || /<cEANTrib>(\d{8,14})<\/cEANTrib>/.exec(m[2]) || [])[1];
+          if (e) eanXml[m[1]] = e;
+        }
+      }
+    } catch (eX) { /* segue sem o XML */ }
+    const porProd = {};
+    for (const it of itens.out) if (it.prodCod) (porProd[it.prodCod] = porProd[it.prodCod] || []).push(it);
+    const suspeitos = itens.out.filter((it) => !it.prodCod || (porProd[it.prodCod] && new Set(porProd[it.prodCod].map((g) => g.desc)).size > 1));
+    let mudou = false;
+    for (const it of suspeitos) {
+      // EAN da nota: do XML, ou o número no começo da linha da tela ("7891991308915 - BEATS PINK...")
+      let ean = eanXml[String(it.k)] || "";
+      if (!ean) ean = await fr.evaluate((k) => { const e = document.getElementById("txtImpNFeProdCodEan_" + k); const tr = e && e.closest("tr"); const m = tr && /\b(\d{8,14})\s*-/.exec(tr.innerText || ""); return m ? m[1] : ""; }, it.k).catch(() => "");
+      if (!ean || ean === it.codigo) continue;
+      const campo = fr.locator("#txtImpNFeProdCodEan_" + it.k);
+      await campo.click({ clickCount: 3 }).catch(() => {});
+      await campo.press("Control+A").catch(() => {});
+      await campo.pressSequentially(ean, { delay: 30 }).catch(() => {});
+      await campo.press("Tab").catch(() => {});
+      await esperar(2500);
+      await fecharAvisos(nav).catch(() => {});
+      const novo = await fr.evaluate((k) => ({ cod: (document.getElementById("hidImpNFeProdCod_" + k) || {}).value || "", dsc: (document.getElementById("hidImpNFeProdDsc_" + k) || {}).value || "" }), it.k).catch(() => ({}));
+      if (novo.cod && novo.cod !== it.prodCod) {
+        mudou = true;
+        res.avisos.push(`Associação corrigida sozinho: "${it.desc}" → ${novo.dsc} (pelo código de barras ${ean}).`);
+      } else res.avisos.push(`Não achei no Linx produto com o código de barras ${ean} ("${it.desc}"): cadastre ou associe à mão.`);
+    }
+    if (mudou) {
+      // grava a associação nova no Linx (botão "Salvar Associação"), para valer nas próximas notas também
+      await fr.evaluate(() => { const b = [...document.querySelectorAll("input,button,a")].find((x) => /Salvar Associa/i.test(x.value || x.innerText || "")); if (b) b.click(); }).catch(() => {});
+      await esperar(3000);
+      await fecharAvisos(nav).catch(() => {});
+      itens = await lerItens();
+    }
+  }
   res.itens = itens.out;
   res.totalXml = itens.totalXml.trim();
   try { res.estimativa = estimarPrecos(res); } catch (e) { res.estimativa = []; }
