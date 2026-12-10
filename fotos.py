@@ -674,6 +674,7 @@ def ler_fotos_site(notas, gravar_status=True):
         print("Fotos do site: SITE_URL/ROBO_TOKEN não configurados neste passo – pulei")
         return []
     itens = resp.get("itens") or []
+    ler_fotos_site.marcadas = [c for c in (resp.get("marcadas") or []) if len(str(c)) == 44]
     avisos, mapa = [], []
     for it in itens:
         ch = it.get("chave") or ""
@@ -767,6 +768,9 @@ def modo_retorno():
         ch, num = m["chave"], str(int(m["chave"][25:34]))
         info = descrever(ch)
         nome = f"{info['fornecedor']} – nota nº {info['numero']}"
+        if ch[20:22] == "65":
+            avisos.append({"id": m["id"], "status": "manual", "chave": ch, "detalhe": "Nota de consumidor (NFC-e, compra em mercado): o robô não lança – lance à mão no Linx e aperte \"já foi lançada\"."})
+            continue
         if ch in lancadas or ch in ja:
             avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já está lançada no Linx ✓"})
             continue
@@ -971,6 +975,13 @@ def modo_status(so_fila=False):
 
     ja = ja_carregar()
     hoje_s = hoje.strftime("%Y-%m-%d")
+    # marcadas no site como "já foi lançada" / tiradas da lista / nota de consumidor: o robô não tenta mais
+    for c in getattr(ler_fotos_site, "marcadas", []):
+        ja.setdefault(c, hoje_s)
+    nfce = lambda c: c[20:22] == "65"  # NFC-e (cupom de consumidor, mercado): não entra pela Manifestação
+    for c in list(notas):
+        if nfce(c):
+            ja.setdefault(c, hoje_s)
 
     def lancada(info):
         if info["chave"] in ja:
@@ -1032,6 +1043,10 @@ def modo_status(so_fila=False):
             # notas que chegaram pelo GRUPO também aparecem no site (mesma lista), e o site mostra se o grupo parou
             ja_site = {m["chave"] for m in site_mapa}
             do_grupo = []
+            for n in notas.values():
+                if n["chave"][20:22] == "65" and n["chave"] not in ja_site and n.get("valida", True):
+                    do_grupo.append({"chave": n["chave"], "status": "manual", "quem": re.sub(r"\s*\((site|grupo)\)$", "", n.get("quem") or "grupo"),
+                                     "quando": n["dt"].strftime("%Y-%m-%dT%H:%M:%S"), "detalhe": "Nota de consumidor (NFC-e): lance à mão no Linx."})
             for n in ordem:
                 if n["chave"] in ja_site or not n.get("valida", True):
                     continue
