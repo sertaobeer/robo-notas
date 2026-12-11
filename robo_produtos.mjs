@@ -1,4 +1,6 @@
-// Robô dos produtos Zé × iFood (SÓ LÊ: não liga nem desliga nada em nenhum dos dois).
+// Robô dos produtos Zé × iFood. Compara (só lê) e, desde a versão "bebidas gelando", LIGA no Zé o produto que chegou
+// na nota fiscal há 8 h e ainda está desligado (e pede à extensão do iFood, no notebook, para ligar lá também).
+// O modo (teste = só avisa / ligar = liga de verdade) é escolhido no site, tela "Bebidas gelando".
 // 1) Entra no portal do Zé (seu.ze.delivery) e lê todos os produtos com o interruptor ligado/desligado.
 // 2) Busca no site da conferência a lista do iFood, que a extensão "Sertão Beer - Ler produtos do iFood"
 //    lê sozinha no navegador da loja (já logado) e manda para lá. Assim o robô nunca precisa entrar no iFood
@@ -10,6 +12,7 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import { ligarProdutos, divergencias, montarIfood } from "./produtos_comparar.mjs";
+import { prepararListas, acharPar } from "./gelar_par.mjs";
 import { enviarCatalogo } from "./catalogo_disp.mjs";
 const env = process.env;
 const BASE = (env.ZE_URL || "https://seu.ze.delivery").replace(/\/+$/, "");
@@ -168,6 +171,28 @@ async function zeColeta(browser) {
   if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
+  await zeEntrar(page);
+  const todos = [];
+  const vistos = new Set();
+  for (let p = 1; p <= 200; p++) {
+    await abrirPaginaZe(page, p);
+    if (p === 1 && MODO === "teste") await foto(page, `ze-pagina-${p}`);
+    const linhas = await lerLinhasZe(page);
+    const novas = linhas.filter((l) => !vistos.has(l.id));
+    novas.forEach((l) => { vistos.add(l.id); l.pagina = p; delete l.debug; });
+    console.log(`Zé página ${p}: ${linhas.length} linhas, ${novas.length} novas`);
+    todos.push(...novas);
+    if (!novas.length) break;
+  }
+  await ctx.close();
+  return todos;
+}
+async function abrirPaginaZe(page, p) {
+  await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await esp(4000);
+  for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
+}
+async function zeEntrar(page) {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForSelector("input[type=password]", { timeout: 60000 });
   const email = page.locator("input[type=email], input[name*=mail i], input[id*=mail i]").first();
@@ -178,24 +203,125 @@ async function zeColeta(browser) {
   for (let i = 0; i < 40 && /\/login/.test(page.url()); i++) await esp(1000);
   if (/\/login/.test(page.url())) throw new Error("Zé: não consegui entrar (ZE_USUARIO/ZE_SENHA)");
   await esp(2500);
-  const todos = [];
-  const vistos = new Set();
-  for (let p = 1; p <= 200; p++) {
-    await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
-    await esp(4000);
-    for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
-    if (p === 1 && MODO === "teste") await foto(page, `ze-pagina-${p}`);
-    const linhas = await lerLinhasZe(page);
-    const novas = linhas.filter((l) => !vistos.has(l.id));
-    novas.forEach((l) => vistos.add(l.id));
-    console.log(`Zé página ${p}: ${linhas.length} linhas, ${novas.length} novas`);
-    todos.push(...novas);
-    if (!novas.length) break;
-  }
-  await ctx.close();
-  return todos;
 }
 
+
+// ------------------------------------------------------------------ bebidas gelando
+async function siteJson(metodo, caminho, corpo) {
+  const url = String(env.SITE_URL || "").replace(/\/+$/, "");
+  const r = await fetch(url + caminho, { method: metodo, headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN }, body: corpo ? JSON.stringify(corpo) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`o site respondeu ${r.status} em ${caminho}: ${j.erro || ""}`);
+  return j;
+}
+async function gelarBuscar() {
+  try { return await siteJson("GET", "/api/robo/gelar"); }
+  catch (e) { console.log("Bebidas gelando: não consegui ler a lista do site (o site já tem a versão 2026.12.10c?):", e.message); return null; }
+}
+const brMs = (s) => Date.parse(String(s).slice(0, 19) + "-03:00");
+// tem algo para fazer? (item sem par ainda, ou na hora de ligar)
+const gelarTemTrabalho = (gel) => !!gel && gel.itens.some((x) => !x.ze && !x.ifood || brMs(x.liga_em) <= Date.now());
+
+// liga no Zé (entra de novo, vai na página onde o produto está e clica no interruptor se estiver desligado)
+async function zeLigar(browser, alvos) {
+  const res = {};
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
+  const page = await ctx.newPage();
+  try {
+    await zeEntrar(page);
+    const estado = (id) => page.evaluate((id) => {
+      const t = document.querySelector(`[data-testid="product-availability-toggle-${id}"]`);
+      if (!t) return "sumiu";
+      const raiz = t.shadowRoot;
+      for (const c of [t, ...(raiz ? raiz.querySelectorAll("input,[role=switch],[aria-checked],button") : [])]) {
+        if (c.checked === true) return true;
+        const ac = c.getAttribute && c.getAttribute("aria-checked");
+        if (ac === "true") return true;
+        if (ac === "false") return false;
+      }
+      if (typeof t.checked === "boolean") return t.checked;
+      return null;
+    }, id);
+    const porPagina = new Map();
+    for (const a of alvos) { if (!porPagina.has(a.pagina)) porPagina.set(a.pagina, []); porPagina.get(a.pagina).push(a); }
+    for (const [pg, lista] of porPagina) {
+      await abrirPaginaZe(page, pg);
+      for (const a of lista) {
+        try {
+          let st = await estado(a.id);
+          if (st === "sumiu") {
+            // o produto mudou de página: procura nas vizinhas
+            for (const outra of [pg - 1, pg + 1].filter((n) => n >= 1)) { await abrirPaginaZe(page, outra); st = await estado(a.id); if (st !== "sumiu") break; }
+          }
+          if (st === "sumiu") { res[a.id] = "erro: não achei o produto na lista do Zé"; continue; }
+          if (st === true) { res[a.id] = "já estava ligado"; continue; }
+          if (st !== false) { res[a.id] = "erro: não consegui ler se está ligado (não cliquei)"; continue; } // nunca clica no escuro: poderia DESLIGAR
+          const t = page.locator(`[data-testid="product-availability-toggle-${a.id}"]`);
+          await t.scrollIntoViewIfNeeded().catch(() => {});
+          await t.click();
+          await esp(2500);
+          // se o Zé pedir confirmação, confirma
+          const conf = page.locator("[role=dialog] button, hexa-v2-dialog button, [data-testid*=modal] button").filter({ hasText: /confirmar|ativar|ligar|sim|ok/i }).first();
+          if (await conf.count().catch(() => 0)) { await conf.click().catch(() => {}); await esp(2500); }
+          st = await estado(a.id);
+          if (st === true) res[a.id] = "ligado " + new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+          else { res[a.id] = "erro: cliquei mas o Zé não mostrou ligado"; await foto(page, `ze-ligar-erro-${a.id}`); }
+        } catch (e) { res[a.id] = "erro: " + String(e.message).slice(0, 120); await foto(page, `ze-ligar-erro-${a.id}`); }
+      }
+    }
+  } finally { await ctx.close(); }
+  return res;
+}
+
+// acha os pares que faltam e, na hora, liga (ou só avisa, no modo teste)
+async function gelarRodar(gel, ze, ifood, pares) {
+  const ligar = gel.modo === "ligar";
+  const L = prepararListas(ze, ifood);
+  const zePorId = new Map(ze.map((z) => [String(z.id), z]));
+  const ifPorId = new Map(ifood.map((f) => [String(f.id), f]));
+  const mudancas = [];
+  const agoraMs = Date.now();
+  // 1) par de cada item (só calcula de novo se ainda não tem)
+  for (const x of gel.itens) {
+    if (x.ze || x.ifood) continue;
+    const r = acharPar({ nome: x.nome, ean: x.ean, vkey: x.vkey }, L, pares, gel.vinculos || {});
+    if (r.semPar) { x.status = "sem_par"; if (JSON.stringify(r.cand) !== JSON.stringify(x.cand)) mudancas.push({ id: x.id, status: "sem_par", cand: r.cand }); continue; }
+    x.ze = r.ze; x.ifood = r.ifood;
+    if (!r.ze.length && !r.ifood.length) { mudancas.push({ id: x.id, status: "feito", ze: [], ifood: [], detalhe: "Não vende no Zé/iFood" }); x.status = "feito"; continue; }
+    mudancas.push({ id: x.id, status: x.status === "sem_par" ? "gelando" : undefined, ze: r.ze, ifood: r.ifood, cand: r.cand, detalhe: `Par achado por ${r.como}` });
+    if (x.status === "sem_par") x.status = "gelando";
+  }
+  // 2) os que chegaram na hora
+  const prontos = gel.itens.filter((x) => x.status === "gelando" && brMs(x.liga_em) <= agoraMs);
+  for (const x of gel.itens) if (x.status === "sem_par" && agoraMs - brMs(x.liga_em) > 3 * 86400000) mudancas.push({ id: x.id, status: "vencido", detalhe: "Ninguém escolheu o produto em 3 dias" });
+  if (!prontos.length) { if (mudancas.length) await siteJson("POST", "/api/robo/gelar", { itens: mudancas }); console.log(`Bebidas gelando: ${gel.itens.length} na lista, nenhuma na hora de ligar.`); return; }
+  // Zé: quem está desligado agora
+  const zeLigarIds = new Map();
+  for (const x of prontos) for (const a of x.ze || []) { const z = zePorId.get(String(a.id)); if (z && z.ativo !== true) zeLigarIds.set(String(a.id), z); }
+  let zeRes = {};
+  if (ligar && zeLigarIds.size) {
+    const browser = await chromium.launch({ headless: true });
+    try { zeRes = await zeLigar(browser, [...zeLigarIds.values()]); } finally { await browser.close(); }
+  }
+  const linhasMsg = [];
+  for (const x of prontos) {
+    const zr = (x.ze || []).map((a) => {
+      const z = zePorId.get(String(a.id));
+      if (!z) return `${a.nome}: não achei no Zé`;
+      if (z.ativo === true) return `${a.nome}: já estava ligado`;
+      return `${a.nome}: ${ligar ? zeRes[String(a.id)] || "erro" : "ligaria"}`;
+    });
+    const precisaIfood = (x.ifood || []).filter((a) => { const f = ifPorId.get(String(a.id)); return !f || f.ativo !== true; });
+    const ifr = (x.ifood || []).length ? (precisaIfood.length ? (ligar ? "ligar" : "ligaria: " + precisaIfood.map((a) => a.nome).join(", ")) : "já estava ligado") : null;
+    const erro = zr.some((t) => /: erro/.test(t));
+    mudancas.push({ id: x.id, status: !ligar ? "teste" : erro ? "erro" : "feito", zeRes: zr.join(" · ") || "não vende no Zé", ifoodRes: ifr || "não vende no iFood" });
+    const fez = zr.filter((t) => !/já estava|não achei/.test(t));
+    if (fez.length || (ifr && ifr !== "já estava ligado")) linhasMsg.push(`• ${x.nome}${fez.length ? `\n   Zé: ${fez.join("; ")}` : ""}${ifr && ifr !== "já estava ligado" ? `\n   iFood: ${ligar ? "pedi ao notebook para ligar" : ifr}` : ""}`);
+  }
+  await siteJson("POST", "/api/robo/gelar", { itens: mudancas, ze: { prontos: prontos.length, modo: gel.modo } });
+  console.log(`Bebidas gelando: ${prontos.length} na hora de ligar (${ligar ? "ligando de verdade" : "modo teste"}).\n` + linhasMsg.join("\n"));
+  if (linhasMsg.length) await enviarWhatsApp(`🧊 *Bebidas geladas (8 h depois da nota)*${ligar ? "" : " – TESTE, não liguei nada"}\n${linhasMsg.slice(0, 30).join("\n")}${linhasMsg.length > 30 ? `\n…e mais ${linhasMsg.length - 30}` : ""}\nDetalhes: site › menu › *Bebidas gelando*.`);
+}
 
 // ------------------------------------------------------------------ rodada
 const memoria = lerJson(`${MEM}/estado.json`, { abertas: {}, avisos: {} });
@@ -203,8 +329,10 @@ const agoraMs = Date.now();
 const podeAvisar = (chave) => agoraMs - (memoria.avisos[chave] || 0) > REPETIR_H * 3600 * 1000;
 const marcouAviso = (chave) => { memoria.avisos[chave] = agoraMs; };
 let falhou = false;
+let gel = null, zeG = null, ifoodG = null, paresG = null, ifoodVelho = null;
 try {
-  // iFood primeiro (é rápido): se a lista estiver velha, nem vale a pena ler o Zé
+  // iFood primeiro (é rápido): se a lista estiver velha, nem vale a pena ler o Zé (a não ser que tenha bebida para ligar)
+  gel = await gelarBuscar();
   const dados = await buscarIfood();
   // vale a leitura MAIS NOVA: a lista "Em venda" (de 30 em 30 min) ou o catálogo inteiro (que também traz o ligado/desligado)
   const quandoAtivos = dados.ativos?.quando ? Date.parse(dados.ativos.quando) : 0;
@@ -220,23 +348,28 @@ try {
     const erroNovo = dados.erro && tErro > quandoIfood ? dados.erro : null;
     const motivo = erroNovo ? `A extensão avisou às ${hora(new Date(tErro).toISOString()).slice(-5)}: ${erroNovo.texto}` : !quandoIfood ? "A lista do iFood ainda não chegou ao site (a extensão foi instalada e configurada?)." : `A última lista do iFood é de ${hora(quandoIfoodIso)}. O computador da loja está ligado, com o navegador aberto e logado no iFood?`;
     if (podeAvisar("ifood-velho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ Não consegui comparar agora: a lista do iFood está desatualizada.\n${motivo}`); marcouAviso("ifood-velho"); }
-    throw new Error("lista do iFood desatualizada: " + motivo);
-  }
-  delete memoria.avisos["ifood-velho"];
+    if (!gelarTemTrabalho(gel)) throw new Error("lista do iFood desatualizada: " + motivo);
+    ifoodVelho = motivo;
+    console.log("Lista do iFood desatualizada: não comparo, mas sigo para as bebidas gelando (o Zé está em dia).");
+  } else delete memoria.avisos["ifood-velho"];
   if (!dados.todos) console.log("ATENÇÃO: ainda não chegou o catálogo INTEIRO do iFood; por enquanto só sei quem está Em venda (produto desligado no iFood aparece como 'sem par').");
   const ifood = montarIfood(dados);
+  ifoodG = ifood;
 
   const browser = await chromium.launch({ headless: true });
   let ze;
   try { ze = (await zeColeta(browser)).map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) })); }
   finally { await browser.close(); }
   if (!ze.length) throw new Error("Zé: não li nenhum produto (a página do estoque mudou?)");
+  zeG = ze;
   await enviarCatalogo(ze); // catálogo da loja: disponível/indisponível (se der erro, só avisa no registro)
   const zeSemEstado = ze.filter((x) => x.ativo == null).length;
   console.log(`Zé: ${ze.length} produtos, ${ze.filter((x) => x.ativo).length} ligados${zeSemEstado ? `, ${zeSemEstado} sem estado lido` : ""}`);
 
   const vinculos = lerJson("produtos-vinculos.json", {});
   const { pares, semPar, ignorados } = ligarProdutos(ze, ifood, vinculos);
+  paresG = pares;
+  if (ifoodVelho) throw new Error("lista do iFood desatualizada: " + ifoodVelho);
   const { ligadoZe, ligadoIfood } = divergencias(pares);
   console.log(`Ligados Zé↔iFood: ${pares.length} (EAN ${pares.filter((p) => p.como === "EAN").length}, nome ${pares.filter((p) => p.como === "nome").length}, manual ${pares.filter((p) => p.como === "vínculo manual").length}) · sem par: ${semPar.length} · ignorados: ${ignorados.length}`);
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
@@ -274,6 +407,14 @@ try {
   falhou = true;
   console.error("ERRO:", e.message);
   if (!/desatualizada/.test(e.message) && podeAvisar("erro")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n❌ O robô não conseguiu comparar: ${String(e.message).slice(0, 250)}`); marcouAviso("erro"); }
+}
+// bebidas gelando (depois da comparação; roda mesmo se a comparação falhou, desde que o Zé tenha sido lido)
+if (gel && zeG && ifoodG && gelarTemTrabalho(gel)) {
+  try { await gelarRodar(gel, zeG, ifoodG, paresG || []); }
+  catch (e) {
+    console.error("ERRO nas bebidas gelando:", e.message);
+    if (podeAvisar("erro-gelar")) { await enviarWhatsApp(`🧊 *Bebidas gelando*\n❌ O robô não conseguiu ligar: ${String(e.message).slice(0, 250)}`); marcouAviso("erro-gelar"); }
+  }
 }
 fs.writeFileSync(`${MEM}/estado.json`, JSON.stringify(memoria));
 process.exit(falhou ? 1 : 0);

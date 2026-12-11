@@ -723,9 +723,87 @@ def ler_fotos_site(notas, gravar_status=True):
     return mapa
 
 
+
+# ---------------------------------------------------------------- bebidas gelando
+# Manda ao site os itens de cada nota que tem XML (xml_grupo/<chave>.xml). O site agenda "ligar no Zé/iFood"
+# para 8 h depois da foto da nota. Memória: dados/gelar_enviadas.json (cada nota vai uma vez só).
+ARQ_GELAR = os.path.join("dados", "gelar_enviadas.json")
+
+
+def _qtd(v):
+    try:
+        return ("%g" % float(v)) if v else ""
+    except ValueError:
+        return str(v)
+
+
+def gelar_itens_xml(caminho):
+    import xml.etree.ElementTree as ET
+    raiz = ET.parse(caminho).getroot()
+    ns = lambda t: "{http://www.portalfiscal.inf.br/nfe}" + t
+    emit = raiz.find(".//" + ns("emit"))
+    forn = ""
+    if emit is not None:
+        forn = (emit.findtext(ns("xFant")) or emit.findtext(ns("xNome")) or "").strip()
+    dh = (raiz.findtext(".//" + ns("ide") + "/" + ns("dhEmi")) or "")[:19]
+    itens = []
+    for det in raiz.iter(ns("det")):
+        prod = det.find(ns("prod"))
+        if prod is None:
+            continue
+        ean = ""
+        for campo in ("cEANTrib", "cEAN"):  # unidade primeiro (é o que o iFood costuma ter)
+            v = (prod.findtext(ns(campo)) or "").strip()
+            if v.isdigit() and len(v) >= 8:
+                ean = v
+                break
+        itens.append({"n": int(det.get("nItem") or len(itens) + 1), "nome": (prod.findtext(ns("xProd")) or "").strip()[:160],
+                      "ean": ean, "qtd": (_qtd(prod.findtext(ns("qCom"))) + " " + (prod.findtext(ns("uCom")) or "")).strip()})
+    return forn, dh, itens
+
+
+def gelar_enviar():
+    if not SITE or not ROBO_TOKEN or not os.path.isdir("xml_grupo"):
+        return
+    try:
+        with open(ARQ_GELAR, encoding="utf-8") as f:
+            enviadas = json.load(f) or {}
+    except (OSError, ValueError):
+        enviadas = {}
+    notas = []
+    for nome in sorted(os.listdir("xml_grupo")):
+        ch = nome[:-4]
+        if not nome.endswith(".xml") or len(ch) != 44 or ch in enviadas or ch[20:22] == "65":
+            continue
+        try:
+            forn, dh, itens = gelar_itens_xml(os.path.join("xml_grupo", nome))
+        except Exception as e:  # XML quebrado: não trava o resto
+            print("Bebidas gelando: não li o XML", ch, e)
+            continue
+        if itens:
+            notas.append({"chave": ch, "fornecedor": forn, "quando": dh, "itens": itens})
+    if not notas:
+        return
+    try:
+        r = site("POST", "/api/robo/gelar/chegadas", {"notas": notas[:30]}) or {}
+        hoje = datetime.now(FUSO).strftime("%Y-%m-%d")
+        for n in notas[:30]:
+            enviadas[n["chave"]] = hoje
+        corte = (datetime.now(FUSO) - timedelta(days=60)).strftime("%Y-%m-%d")
+        enviadas = {c: d for c, d in enviadas.items() if d >= corte}
+        os.makedirs("dados", exist_ok=True)
+        with open(ARQ_GELAR, "w", encoding="utf-8") as f:
+            json.dump(enviadas, f)
+        for n in r.get("notas") or []:
+            print(f"Bebidas gelando: nota {n.get('chave', '')[25:34]} – {n.get('itens')} itens" + (" (velha, não agendei)" if n.get("velha") else f", liga às {str(n.get('ligaEm', ''))[11:16]}"))
+    except Exception as e:
+        print("Bebidas gelando: o site não aceitou (já tem a versão 2026.12.10c?):", e)
+
+
 def modo_retorno():
     """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá
     (e avisa que a rodada acabou: se chegou foto nova no meio, o site chama a próxima rodada na hora)."""
+    gelar_enviar()
     mapa = []
     if os.path.exists("site_notas.json"):
         with open("site_notas.json", encoding="utf-8") as f:

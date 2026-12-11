@@ -10,7 +10,7 @@ export const eanLimpo = (e) => { const d = String(e || "").replace(/\D/g, "").re
 const PARADAS = new Set("de da do das dos com e em para p c s sem o a un und unid unidade unidades descartavel".split(" "));
 const SINONIMOS = { lt: "lata", latas: "lata", ln: "longneck", long: "longneck", neck: "", gfa: "garrafa", gf: "garrafa", cerv: "cerveja", refri: "refrigerante", refrig: "refrigerante", pct: "pacote", pc: "pacote", cx: "caixa", fardo: "pacote", pack: "pacote", s: "", aguardente: "cachaca", rose: "rose", lays: "lays", lay: "lays" };
 // palavras que só dizem o TIPO ou a embalagem (o iFood costuma pôr, o Zé não): valem pouco na comparação
-const GENERICAS = new Set(("cerveja cervejas nacional importado importada lata sleek garrafa pet vidro longneck refrigerante salgadinho bebida mista isotonico energetico " +
+export const GENERICAS = new Set(("cerveja cervejas nacional importado importada lata sleek garrafa pet vidro longneck refrigerante salgadinho bebida mista isotonico energetico " +
   "energy drink vinho chileno chilena argentino argentina portugues portuguesa bras chi arg mex por embalagem pacote caixa sabor drops bala goma mascar chiclete " +
   "mineral pronto beber uht lactea envelhecido aperitivo composto tradicional frito frita vegetal filtrado " +
   "saco elma chips puro malte economico unidade litro barra tablete destilado escoces blended edition mestre premium").split(" "));
@@ -28,7 +28,7 @@ const VARIANTES = ["zero", "semalcool", "malzbier", "frisante", "suave", "seco",
   "pessego", "abacaxi", "manga", "framboesa", "raspberry", "tropical", "frutas", "fruit", "baunilha", "caramelo", "bacon", "pimenta", "requeijao", "tangerina", "mix", "citrus", "acai", "kiwi", "pera", "tutti"];
 // uvas do vinho: se cada nome tem uma uva que o outro não tem, são vinhos diferentes
 const UVAS = ["cabernet", "sauvignon", "blanc", "merlot", "carmenere", "malbec", "chardonnay", "syrah", "shiraz", "viognier", "pinot", "noir", "grigio", "moscatel", "tannat", "tempranillo", "torrontes", "torronte", "riesling", "bonarda", "lambrusco", "pedro", "jimenez"];
-function conflita(A, B) {
+export function conflita(A, B) {
   for (const g of CONFLITOS) {
     const a = g.filter((p) => A.has(p)), b = g.filter((p) => B.has(p));
     if (a.length && b.length && !a.some((p) => b.includes(p))) return true;
