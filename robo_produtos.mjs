@@ -10,6 +10,7 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import { ligarProdutos, divergencias, montarIfood } from "./produtos_comparar.mjs";
+import { enviarCatalogo } from "./catalogo_disp.mjs";
 const env = process.env;
 const BASE = (env.ZE_URL || "https://seu.ze.delivery").replace(/\/+$/, "");
 const DIR = "diagnostico-produtos";
@@ -230,6 +231,7 @@ try {
   try { ze = (await zeColeta(browser)).map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) })); }
   finally { await browser.close(); }
   if (!ze.length) throw new Error("Zé: não li nenhum produto (a página do estoque mudou?)");
+  await enviarCatalogo(ze); // catálogo da loja: disponível/indisponível (se der erro, só avisa no registro)
   const zeSemEstado = ze.filter((x) => x.ativo == null).length;
   console.log(`Zé: ${ze.length} produtos, ${ze.filter((x) => x.ativo).length} ligados${zeSemEstado ? `, ${zeSemEstado} sem estado lido` : ""}`);
 
