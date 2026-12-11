@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 40)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 44: vendas do dia uma a uma para o site achar o motivo da diferença do Zé)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1226,11 +1226,24 @@ async function lerCaixaLinx(nav, foto) {
           }
           return "";
         };
+        // cada sangria tem embaixo o detalhe "Forma de pagamento | Operador | Observações | Valor":
+        // a coluna Observações (o motivo que o operador digitou no Linx) vai junto para o site (v43)
+        let hdObs = -1, hdLen = 0;
         for (const tr of document.querySelectorAll("tr")) {
           const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
           const i = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
-          if (i < 0 || c.length < i + 5) continue;
-          out.push({ tipo: secao(tr), quando: c[i], operador: c[i + 1], doc: c[i + 2], maquina: c[i + 3], valorTxt: c[i + 4] });
+          if (i < 0) {
+            const io = c.findIndex((x) => /^Observa[çc][õo]es$/i.test(x));
+            if (io >= 0) { hdObs = io; hdLen = c.length; continue; }
+            const ult = out[out.length - 1];
+            if (ult && hdObs >= 0 && c.length === hdLen && c[hdObs] && !/^Forma de pagamento$/i.test(c[0])) {
+              if (!(ult.obs || "").includes(c[hdObs])) ult.obs = ult.obs ? ult.obs + " · " + c[hdObs] : c[hdObs];
+            }
+            continue;
+          }
+          if (c.length < i + 5) continue;
+          out.push({ tipo: secao(tr), quando: c[i], operador: c[i + 1], doc: c[i + 2], maquina: c[i + 3], valorTxt: c[i + 4], obs: "" });
+          hdObs = -1;
         }
         return out;
       }).catch(() => []);
@@ -1248,6 +1261,16 @@ async function lerCaixaLinx(nav, foto) {
     out.avisos.push("Não consegui ler as sangrias: " + String(e.message || e).slice(0, 120));
   }
  
+  // 2b) v44: Relatórios → Vendas → Relatório Vendas Dinâmico: cada item vendido com origem (Local / Zé Delivery) e hora.
+  // Agrupando por hora + origem dá cada venda do Linx; o site cruza venda a venda com os pedidos do Zé e diz o motivo da diferença.
+  try {
+    out.vendas = await lerVendasDinamico(nav, foto, dia, amanhaISO);
+    if (!out.vendas.length) out.avisos.push("O Relatório Vendas Dinâmico não trouxe vendas.");
+  } catch (e) {
+    out.avisos.push("Não consegui ler as vendas uma a uma (Relatório Vendas Dinâmico): " + String(e.message || e).slice(0, 150));
+    await nav.salvarPaginas("caixa-vendas-erro").catch(() => {});
+  }
+
   // 3) Alterações de Formas de Pagamento (só avisa quando houver)
   try {
     const frA = await abrirRelatorio(nav, foto, "Tesouraria", "Alterações de Formas de Pagamento", "Selecionar por");
@@ -1266,6 +1289,115 @@ async function lerCaixaLinx(nav, foto) {
     out.avisos.push("Não consegui ler as alterações de forma de pagamento.");
   }
   return out;
+}
+// v44: lê o "Relatório Vendas Dinâmico" (Relatórios → Vendas) de D a D+1 e devolve as vendas do turno (06h de D às 06h de D+1),
+// agrupadas por data/hora + origem: { dt, o: "ze"|"local"|outra, v (líquido + frete), n (itens), it: [[produto, qtd], ...] }
+async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
+  const nome = "Relatório Vendas Dinâmico";
+  let fr = null;
+  for (let t = 0; t < 3 && !fr; t++) {
+    await abrirMenu(nav, "Relatórios", true);
+    await clicarTexto(nav, "Relatórios");
+    await esperar(900);
+    await clicarTexto(nav, "Vendas");
+    await esperar(900);
+    if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false }).catch(() => {});
+    for (let i = 0; i < 40 && !fr; i++) {
+      await esperar(1000);
+      for (const f of nav.page.frames()) {
+        const ok = await f.evaluate(() => {
+          const t = document.body ? document.body.innerText : "";
+          return /Produtos/i.test(t) && /PESQUISAR/i.test(t) && /\bDe\b/.test(t) && /At[ée]/.test(t);
+        }).catch(() => false);
+        if (ok) { fr = f; break; }
+      }
+    }
+    if (!fr) await fecharAvisos(nav);
+  }
+  if (!fr) throw new Error("o Relatório Vendas Dinâmico não abriu");
+  await foto("C4. Relatório Vendas Dinâmico aberto");
+  await preencherDepoisDe(fr, "De", ddmmaaaa(dia));
+  await preencherDepoisDe(fr, "Até", ddmmaaaa(amanhaISO));
+  await fr.evaluate(() => {
+    const vis = (e) => !!e && e.offsetParent !== null;
+    const b = [...document.querySelectorAll("button,a,input[type=button],input[type=submit],span,div")].filter((e) => vis(e) && /^PESQUISAR$/i.test(String(e.value || e.innerText || "").trim()));
+    const alvo = b.find((e) => e.children.length === 0) || b[0];
+    if (alvo) alvo.click();
+  }).catch(() => {});
+  // lê a página atual da grade: cabeçalho com "Origem venda" e "Hora"; linhas com hora hh:mm:ss
+  const lerPagina = () =>
+    fr.evaluate(() => {
+      const rows = [...document.querySelectorAll("tr")].map((tr) => [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim()));
+      const cab = rows.find((r) => r.some((c) => /^Origem venda$/i.test(c)) && r.includes("Hora"));
+      if (!cab) return null;
+      const dados = rows.filter((r) => r.length === cab.length && r !== cab && /^\d{2}:\d{2}:\d{2}$/.test(r[cab.indexOf("Hora")] || ""));
+      return { cab, dados };
+    }).catch(() => null);
+  let pg = null;
+  for (let i = 0; i < 40; i++) {
+    await esperar(1000);
+    pg = await lerPagina();
+    if (pg && pg.dados.length) break;
+  }
+  if (!pg) throw new Error("a grade do Relatório Vendas Dinâmico não apareceu");
+  // 50 linhas por página (o máximo da grade) para ler menos páginas
+  await fr.evaluate(() => {
+    const vis = (e) => !!e && e.offsetParent !== null;
+    const c = [...document.querySelectorAll("div,span,a")].filter((e) => vis(e) && e.children.length === 0 && (e.innerText || "").trim() === "50" && /page|pag/i.test((e.className || "") + " " + ((e.parentElement && e.parentElement.className) || "")));
+    if (c.length) c[c.length - 1].click();
+  }).catch(() => {});
+  await esperar(2500);
+  pg = (await lerPagina()) || pg;
+  const cab = pg.cab;
+  const col = (re) => cab.findIndex((c) => re.test(c));
+  const iO = col(/^Origem venda$/i), iE = col(/^Emiss[ãa]o$/i), iDp = col(/^Data do Pedido$/i), iH = col(/^Hora$/i), iP = col(/^Produto$/i), iQ = col(/^Quantidade$/i);
+  const iLF = col(/^L[íi]quido \+ Frete/i), iL = col(/^L[íi]quido R\$/i), iF = col(/^Frete R\$/i);
+  const linhas = [];
+  const assinatura = (d) => (d.dados[0] || []).join("|") + "#" + d.dados.length;
+  const vistas = new Set();
+  for (let pag = 1; pag <= 40; pag++) {
+    if (pag > 1) {
+      const clicou = await fr.evaluate((n) => {
+        const vis = (e) => !!e && e.offsetParent !== null;
+        const c = [...document.querySelectorAll("div,span,a,li")].filter((e) => vis(e) && e.children.length === 0 && (e.innerText || "").trim() === String(n));
+        // o número da página fica no rodapé da grade: pega o que está mais embaixo
+        c.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+        if (!c.length) return false;
+        c[0].click();
+        return true;
+      }, pag).catch(() => false);
+      if (!clicou) break;
+      let novo = null;
+      for (let i = 0; i < 15; i++) {
+        await esperar(800);
+        novo = await lerPagina();
+        if (novo && !vistas.has(assinatura(novo))) break;
+      }
+      if (!novo || vistas.has(assinatura(novo))) break;
+      pg = novo;
+    }
+    vistas.add(assinatura(pg));
+    linhas.push(...pg.dados);
+  }
+  await foto("C5. Relatório Vendas Dinâmico lido", `${linhas.length} linhas`);
+  await nav.salvarPaginas("caixa-vendas").catch(() => {});
+  const iso = (d) => { const m = String(d || "").match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
+  const de = `${dia}T06:00:00`, ate = `${amanhaISO}T06:00:00`;
+  const vendas = new Map();
+  for (const r of linhas) {
+    const dt = `${iso(r[iE >= 0 ? iE : iDp])}T${r[iH]}`;
+    if (!(dt >= de && dt < ate)) continue;
+    const oTxt = String(r[iO] || "");
+    const o = /z[ée]/i.test(oTxt) ? "ze" : /local/i.test(oTxt) ? "local" : oTxt.toLowerCase().slice(0, 20);
+    const v = iLF >= 0 ? brNum(r[iLF]) : (brNum(r[iL]) || 0) + (brNum(r[iF]) || 0);
+    const k = dt + "|" + o;
+    const x = vendas.get(k) || { dt, o, v: 0, n: 0, it: [] };
+    x.v = Math.round((x.v + (v || 0)) * 100) / 100;
+    x.n++;
+    if (x.it.length < 12) x.it.push([String(r[iP] || "").slice(0, 40), brNum(r[iQ])]);
+    vendas.set(k, x);
+  }
+  return [...vendas.values()].sort((a, b) => (a.dt < b.dt ? -1 : 1));
 }
 async function enviarCaixaAoSite(dados) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
@@ -2070,6 +2202,7 @@ async function main() {
         L.push("", `Linx: recebido ${v(m.recebido)}`, `💵 Dinheiro ${v(f.din)} · 💳 Débito ${v(f.deb)} · Crédito ${v(f.cre)} · Pix ${v(f.pix)}`, `🛵 Zé (pago no app) ${v(m.ze)}`, `Troco inicial ${v(m.suprimento)} · Sangrias ${v(m.sangria != null ? Math.abs(m.sangria) : null)} (${(cx.sangrias || []).length})`);
         L.push("", resp.fechado ? "ℹ️ O turno já estava fechado no site: guardei os números do Linx, mas não mexi nos campos." : resp.preenchidos && resp.preenchidos.length ? `✅ Site atualizado: preenchi ${resp.preenchidos.length} campo(s) que estavam vazios.` : "✅ Site atualizado (os campos já estavam preenchidos; só guardei os números do Linx para comparar).");
         if ((cx.alteracoes || []).length) L.push("", `⚠️ ${cx.alteracoes.length} troca(s) de forma de pagamento no Linx – veja no site.`);
+        if ((cx.vendas || []).length) L.push(`🔎 Vendas lidas uma a uma: ${cx.vendas.length} (${cx.vendas.filter((x) => x.o === "ze").length} do Zé)`);
       } else L.push("", "Nada para mandar ao site.");
     } catch (e) {
       L.push("", "❌ Não consegui mandar para o site: " + String(e.message || e).slice(0, 200));
