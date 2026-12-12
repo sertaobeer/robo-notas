@@ -20,7 +20,7 @@ jobs:
       - name: Baixar da Stone e mandar ao site
         env:
           STONE_CHAVE_CONCILIACAO: ${{ secrets.STONE_CHAVE_CONCILIACAO }}
-          SITE_URL: ${{ secrets.SITE_URL }}
+          SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
           DIAS: ${{ github.event.inputs.dias }}
         run: node stone_conc.mjs
