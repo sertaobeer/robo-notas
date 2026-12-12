@@ -1,0 +1,26 @@
+name: Conciliação da Stone
+on:
+  schedule:
+    - cron: "30 9 * * *" # 6h30 em Brasília
+  workflow_dispatch:
+    inputs:
+      dias:
+        description: "Dias (AAAA-MM-DD, separados por vírgula). Vazio = últimos 3 dias"
+        required: false
+        default: ""
+jobs:
+  stone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Baixar da Stone e mandar ao site
+        env:
+          STONE_CHAVE_CONCILIACAO: ${{ secrets.STONE_CHAVE_CONCILIACAO }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          DIAS: ${{ github.event.inputs.dias }}
+        run: node stone_conc.mjs
