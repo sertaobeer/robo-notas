@@ -19,7 +19,7 @@ const dias = String(process.env.DIAS || "").trim()
   : [diaIso(1), diaIso(2), diaIso(3)];
 
 // Diagnóstico seguro (não mostra a chave): começo, tamanho e se tem espaço/aspas.
-console.log(`chave: começa com "${CHAVE.slice(0, 3)}", ${CHAVE.length} caracteres, espaço/aspas: ${/[\s"']/.test(CHAVE) ? "SIM" : "não"}`);
+console.log(`chave: começa com "${CHAVE.slice(0, 3)}", termina com "${CHAVE.slice(-4)}", ${CHAVE.length} caracteres, espaço/aspas: ${/[\s"']/.test(CHAVE) ? "SIM" : "não"}`);
 const AUTHS = {
   basic: "Basic " + Buffer.from(CHAVE + ":").toString("base64"),
   basicSemDoisPontos: "Basic " + Buffer.from(CHAVE).toString("base64"),
