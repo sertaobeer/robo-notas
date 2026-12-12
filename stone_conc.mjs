@@ -1,6 +1,6 @@
 // Robô da conciliação da Stone (roda no GitHub, todo dia às 6h30).
 // Baixa o arquivo oficial da Stone (vendas no cartão, taxas, o que caiu na conta) e manda para o site.
-// Precisa dos segredos do GitHub: STONE_CHAVE_CONCILIACAO, SITE_URL e ROBO_TOKEN.
+// Precisa dos segredos do GitHub: STONE_CHAVE_CONCILIACAO e ROBO_TOKEN (segredos) + SITE_URL (variável).
 // O site (Cloudflare) não consegue baixar direto: a Stone bloqueia pedidos vindos do Cloudflare.
 import { gunzipSync } from "node:zlib";
 
@@ -18,12 +18,30 @@ const dias = String(process.env.DIAS || "").trim()
   ? String(process.env.DIAS).split(",").map((s) => s.trim()).filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s))
   : [diaIso(1), diaIso(2), diaIso(3)];
 
-async function baixar(code, dia) {
-  const url = `https://conciliation.stone.com.br/v2/merchant/${code}/conciliation-file/${dia.replace(/-/g, "")}`;
-  const r = await fetch(url, {
-    headers: { Authorization: "Basic " + Buffer.from(CHAVE + ":").toString("base64"), "x-user-type": "client", accept: "application/xml", "Accept-Encoding": "gzip" },
+// Diagnóstico seguro (não mostra a chave): começo, tamanho e se tem espaço/aspas.
+console.log(`chave: começa com "${CHAVE.slice(0, 3)}", ${CHAVE.length} caracteres, espaço/aspas: ${/[\s"']/.test(CHAVE) ? "SIM" : "não"}`);
+const AUTHS = {
+  basic: "Basic " + Buffer.from(CHAVE + ":").toString("base64"),
+  basicSemDoisPontos: "Basic " + Buffer.from(CHAVE).toString("base64"),
+  bearer: "Bearer " + CHAVE,
+};
+let authOk = null;
+
+async function pedir(url, auth) {
+  return fetch(url, {
+    headers: { Authorization: auth, "x-user-type": "client", accept: "application/xml", "Accept-Encoding": "gzip" },
     redirect: "follow",
   });
+}
+
+async function baixar(code, dia) {
+  const url = `https://conciliation.stone.com.br/v2/merchant/${code}/conciliation-file/${dia.replace(/-/g, "")}`;
+  let r;
+  for (const nome of authOk ? [authOk] : Object.keys(AUTHS)) {
+    r = await pedir(url, AUTHS[nome]);
+    if (r.status !== 401) { if (!authOk) console.log(`   formato da chave que a Stone aceitou: ${nome} (${r.status})`); authOk = nome; break; }
+    if (!authOk) console.log(`   ${nome}: 401`);
+  }
   let buf = Buffer.from(await r.arrayBuffer());
   if (buf[0] === 0x1f && buf[1] === 0x8b) buf = gunzipSync(buf);
   const txt = buf.toString("utf8");
