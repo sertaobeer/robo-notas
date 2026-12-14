@@ -1271,6 +1271,16 @@ async function lerCaixaLinx(nav, foto) {
     await nav.salvarPaginas("caixa-vendas-erro").catch(() => {});
   }
 
+  // 2c) v45: Relatórios → Financeiro → Formas de Pagamento (Analítico + Expandido): cada venda com a forma de pagamento,
+  // o nº da nota, o cliente e o valor. O site cruza com os pedidos do Zé/iFood e acha o motivo da sobra/falta.
+  try {
+    out.pagamentos = await lerFormasPagamento(nav, foto, dia, amanhaISO);
+    if (!out.pagamentos.vendas.length) out.avisos.push("O relatório Formas de Pagamento não trouxe vendas.");
+  } catch (e) {
+    out.avisos.push("Não consegui ler o relatório Formas de Pagamento: " + String(e.message || e).slice(0, 150));
+    await nav.salvarPaginas("caixa-formas-erro").catch(() => {});
+  }
+
   // 3) Alterações de Formas de Pagamento (só avisa quando houver)
   try {
     const frA = await abrirRelatorio(nav, foto, "Tesouraria", "Alterações de Formas de Pagamento", "Selecionar por");
@@ -1398,6 +1408,124 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
     vendas.set(k, x);
   }
   return [...vendas.values()].sort((a, b) => (a.dt < b.dt ? -1 : 1));
+}
+// v45: Relatórios → Financeiro → Formas de Pagamento. Período "Por Data Emissão" de D 06:00:00 a D+1 05:59:59,
+// Relatório Analítico, Exibição Expandido, Agrupar por Forma de Pagamento → OK. A grade da tela lista cada venda:
+// Doc. Fiscal | Vale-troco | Valor | Emissão | Vencimento | Cliente | CPF/CNPJ | ... (o Vencimento é o dia do turno).
+async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
+  // no menu há dois "Financeiro" (o do menu principal e o de dentro de Relatórios): clica no que está mais embaixo
+  const clicarUltimo = async (texto) => {
+    let alvo = null, y = -1;
+    for (const f of nav.page.frames()) {
+      const loc = f.getByText(texto, { exact: true });
+      const n = await loc.count().catch(() => 0);
+      for (let k = 0; k < n; k++) {
+        const el = loc.nth(k);
+        if (!(await el.isVisible().catch(() => false))) continue;
+        const bb = await el.boundingBox().catch(() => null);
+        if (bb && bb.y > y) { y = bb.y; alvo = el; }
+      }
+    }
+    if (!alvo) return false;
+    await alvo.click({ timeout: 3000 }).catch(() => {});
+    return true;
+  };
+  let fr = null;
+  for (let t = 0; t < 3 && !fr; t++) {
+    await abrirMenu(nav, "Relatórios", true);
+    await clicarTexto(nav, "Relatórios");
+    await esperar(900);
+    await clicarUltimo("Financeiro");
+    await esperar(900);
+    await clicarUltimo("Formas de Pagamento");
+    if (await esperarTexto(nav, "Agrupar por", 40)) {
+      await esperar(1500);
+      for (const f of nav.page.frames()) if (await f.evaluate(() => /Agrupar por/.test(document.body ? document.body.innerText : "")).catch(() => false)) { fr = f; break; }
+    }
+    if (!fr) await fecharAvisos(nav);
+  }
+  if (!fr) throw new Error("o relatório Financeiro → Formas de Pagamento não abriu");
+  await foto("C5b. Financeiro → Formas de Pagamento aberto");
+  // data e hora: o campo da hora vem logo depois do campo da data
+  const dataHora = async (rotulo, data, hora) => {
+    await preencherDepoisDe(fr, rotulo, data);
+    const id = await fr.evaluate((rotulo) => {
+      const N = (x) => String(x || "").replace(/\s+/g, " ").trim().toUpperCase();
+      const lab = [...document.querySelectorAll("label,span,td,div,b")].find((e) => N(e.textContent) === N(rotulo) && e.children.length === 0);
+      if (!lab) return null;
+      const ins = [...document.querySelectorAll("input")].filter((i) => !["hidden", "checkbox", "radio", "button", "submit", "image"].includes((i.type || "").toLowerCase()) && i.offsetParent !== null);
+      const depois = ins.filter((i) => lab.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const h = depois[1];
+      if (!h) return null;
+      if (!h.id) h.id = "robo_" + Math.random().toString(36).slice(2);
+      return h.id;
+    }, rotulo).catch(() => null);
+    if (!id) return false;
+    const loc = fr.locator("#" + id);
+    await loc.click({ clickCount: 3 }).catch(() => {});
+    await loc.type(hora.replace(/:/g, ""), { delay: 40 }).catch(() => {});
+    await fr.evaluate(({ id, v }) => {
+      const i = document.getElementById(id);
+      if (i && i.value.replace(/\D/g, "") !== v.replace(/\D/g, "")) i.value = v;
+      for (const ev of ["input", "change", "blur"]) i && i.dispatchEvent(new Event(ev, { bubbles: true }));
+    }, { id, v: hora }).catch(() => {});
+    return true;
+  };
+  // "Por Data Emissão", "Analítico", "Expandido"
+  for (const t of ["Por Data Emissão", "Analítico", "Expandido"]) {
+    await fr.evaluate((t) => {
+      const N = (x) => String(x || "").replace(/\s+/g, " ").trim().toUpperCase();
+      for (const r of document.querySelectorAll("input[type=radio]")) {
+        const lab = (r.id && document.querySelector(`label[for="${r.id}"]`)) || r.parentElement;
+        const txt = N(lab ? lab.textContent : "") || N(r.nextSibling && r.nextSibling.textContent);
+        if (txt === N(t) || txt.startsWith(N(t))) { r.click(); return true; }
+      }
+      return false;
+    }, t).catch(() => false);
+  }
+  await dataHora("Data Inicial", ddmmaaaa(dia), "06:00:00");
+  await dataHora("Data Final", ddmmaaaa(amanhaISO), "05:59:59");
+  await foto("C6. Formas de Pagamento: filtros", `${ddmmaaaa(dia)} 06:00:00 a ${ddmmaaaa(amanhaISO)} 05:59:59`);
+  await clicarOK(fr);
+  // lê a grade: cada linha (sem tabela dentro) vira "célula\tcélula..."; espera ter vendas e parar de crescer
+  const ler = () =>
+    fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
+  const ehVenda = (l) => /^\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
+  let linhas = [], antes = -1;
+  for (let i = 0; i < 60; i++) {
+    await esperar(1500);
+    linhas = await ler();
+    const n = linhas.filter(ehVenda).length;
+    if (n && n === antes) break;
+    antes = n;
+  }
+  await foto("C7. Formas de Pagamento: resultado", `${linhas.filter(ehVenda).length} vendas`);
+  await nav.salvarPaginas("caixa-formas").catch(() => {});
+  // forma de cada bloco: a linha de cima com o nome da forma (Crédito, Débito, Delivery, Dinheiro, PIX...) e valores
+  const FORMAS = /^(cr[ée]dito|d[ée]bito|delivery|dinheiro|pix|cheque|ticket|vale|a faturar|crach[áa]|ctf|linx|boleto)$/i;
+  const FK = (n) => {
+    const s = n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    return /deliv/.test(s) ? "ze" : /dinheiro/.test(s) ? "din" : /credito/.test(s) ? "cre" : /debito/.test(s) ? "deb" : /pix/.test(s) ? "pix" : s.replace(/\W+/g, "").slice(0, 20);
+  };
+  const num = (s) => Number(String(s).replace(/\./g, "").replace(",", "."));
+  const iso = (d) => d.slice(6, 10) + "-" + d.slice(3, 5) + "-" + d.slice(0, 2);
+  const vendas = [], vistas = new Set();
+  let f = null;
+  for (const l of linhas) {
+    const c = l.split("\t").map((x) => x.trim()).filter(Boolean);
+    if (!c.length) continue;
+    if (FORMAS.test(c[0])) { f = FK(c[0]); continue; } // "CRÉDITO"/"PIX" (subtítulos) dão a mesma forma
+    const m = c.join(" ").match(/^(\d{3,})\s+(-?[\d.]+,\d{2})\s+(-?[\d.]+,\d{2})\s+(\d{2}\/\d{2}\/\d{4})\s+(\d{2}\/\d{2}\/\d{4})\s*(.*)$/);
+    if (!m || !f) continue;
+    const resto = m[6] || "";
+    const mc = resto.match(/(\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})/);
+    const k = f + "|" + m[1] + "|" + m[3];
+    if (vistas.has(k)) continue; // a grade pode repetir a mesma linha (cabeçalho fixo)
+    vistas.add(k);
+    vendas.push({ d: m[1], f, v: num(m[3]), em: iso(m[4]), ve: iso(m[5]), cl: (mc ? resto.slice(0, mc.index) : resto.replace(/N[ÃA]O INFORMADO.*$/i, "")).trim().slice(0, 50), cpf: mc ? mc[1] : "" });
+  }
+  const doTurno = vendas.filter((x) => x.ve === dia);
+  return { filtro: `Emissão entre ${ddmmaaaa(dia)} 06:00:00 e ${ddmmaaaa(amanhaISO)} 05:59:59`, vendas: doTurno.length ? doTurno : vendas.filter((x) => x.em === dia) };
 }
 async function enviarCaixaAoSite(dados) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
@@ -2203,6 +2331,7 @@ async function main() {
         L.push("", resp.fechado ? "ℹ️ O turno já estava fechado no site: guardei os números do Linx, mas não mexi nos campos." : resp.preenchidos && resp.preenchidos.length ? `✅ Site atualizado: preenchi ${resp.preenchidos.length} campo(s) que estavam vazios.` : "✅ Site atualizado (os campos já estavam preenchidos; só guardei os números do Linx para comparar).");
         if ((cx.alteracoes || []).length) L.push("", `⚠️ ${cx.alteracoes.length} troca(s) de forma de pagamento no Linx – veja no site.`);
         if ((cx.vendas || []).length) L.push(`🔎 Vendas lidas uma a uma: ${cx.vendas.length} (${cx.vendas.filter((x) => x.o === "ze").length} do Zé)`);
+        if (cx.pagamentos && cx.pagamentos.vendas.length) L.push(`🧮 Formas de pagamento lidas venda a venda: ${cx.pagamentos.vendas.length} (${cx.pagamentos.vendas.filter((x) => x.f === "ze").length} no Zé)`);
       } else L.push("", "Nada para mandar ao site.");
     } catch (e) {
       L.push("", "❌ Não consegui mandar para o site: " + String(e.message || e).slice(0, 200));
