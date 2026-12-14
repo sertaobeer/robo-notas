@@ -1471,26 +1471,31 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
     }, { id, v: hora }).catch(() => {});
     return true;
   };
-  // "Por Data Emissão", "Analítico", "Expandido"
-  for (const t of ["Por Data Emissão", "Analítico", "Expandido"]) {
-    await fr.evaluate((t) => {
-      const N = (x) => String(x || "").replace(/\s+/g, " ").trim().toUpperCase();
-      for (const r of document.querySelectorAll("input[type=radio]")) {
-        const lab = (r.id && document.querySelector(`label[for="${r.id}"]`)) || r.parentElement;
-        const txt = N(lab ? lab.textContent : "") || N(r.nextSibling && r.nextSibling.textContent);
-        if (txt === N(t) || txt.startsWith(N(t))) { r.click(); return true; }
-      }
-      return false;
-    }, t).catch(() => false);
-  }
+  // "Por Data Emissão", "Analítico", "Expandido" (v45b: pelos ids dos botões; o texto fica num <span> ao lado)
+  const marcar = async () => {
+    for (const id of ["rdbFiltroDataEmissao", "rdbTipoRelAnalitico", "rdbModoExibExp"]) {
+      const loc = fr.locator("#" + id);
+      if (await loc.count().catch(() => 0)) await loc.check({ force: true, timeout: 3000 }).catch(() => loc.click({ force: true, timeout: 3000 }).catch(() => {}));
+      await fr.evaluate((id) => {
+        const r = document.getElementById(id);
+        if (r && !r.checked) { r.checked = true; r.dispatchEvent(new Event("click", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); }
+      }, id).catch(() => {});
+    }
+    return fr.evaluate(() => ["rdbTipoRelAnalitico", "rdbModoExibExp"].every((id) => document.getElementById(id) && document.getElementById(id).checked)).catch(() => false);
+  };
+  await marcar();
   await dataHora("Data Inicial", ddmmaaaa(dia), "06:00:00");
   await dataHora("Data Final", ddmmaaaa(amanhaISO), "05:59:59");
-  await foto("C6. Formas de Pagamento: filtros", `${ddmmaaaa(dia)} 06:00:00 a ${ddmmaaaa(amanhaISO)} 05:59:59`);
-  await clicarOK(fr);
+  await nav.page.keyboard.press("Escape").catch(() => {});
+  await fr.evaluate(() => { const b = [...document.querySelectorAll("button")].find((x) => /^Aplicar$/i.test((x.textContent || "").trim()) && x.offsetParent !== null); if (b) b.click(); }).catch(() => {});
+  const marcado = await marcar();
+  await foto("C6. Formas de Pagamento: filtros", `${ddmmaaaa(dia)} 06:00:00 a ${ddmmaaaa(amanhaISO)} 05:59:59 · analítico/expandido: ${marcado ? "sim" : "NÃO"}`);
+  const okId = await fr.evaluate(() => { const b = document.getElementById("btnPesquisar"); if (b) { b.click(); return true; } return false; }).catch(() => false);
+  if (!okId) await clicarOK(fr);
   // lê a grade: cada linha (sem tabela dentro) vira "célula\tcélula..."; espera ter vendas e parar de crescer
   const ler = () =>
-    fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
-  const ehVenda = (l) => /^\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
+    fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
+  const ehVenda = (l) => /^\t*\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
   let linhas = [], antes = -1;
   for (let i = 0; i < 60; i++) {
     await esperar(1500);
@@ -1524,6 +1529,7 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
     vistas.add(k);
     vendas.push({ d: m[1], f, v: num(m[3]), em: iso(m[4]), ve: iso(m[5]), cl: (mc ? resto.slice(0, mc.index) : resto.replace(/N[ÃA]O INFORMADO.*$/i, "")).trim().slice(0, 50), cpf: mc ? mc[1] : "" });
   }
+  if (!vendas.length && linhas.some((l) => /^\t?(CR[ÉE]DITO|DELIVERY|DINHEIRO)\t/i.test(l))) throw new Error("o relatório veio resumido (Sintético), sem as vendas uma a uma");
   const doTurno = vendas.filter((x) => x.ve === dia);
   return { filtro: `Emissão entre ${ddmmaaaa(dia)} 06:00:00 e ${ddmmaaaa(amanhaISO)} 05:59:59`, vendas: doTurno.length ? doTurno : vendas.filter((x) => x.em === dia) };
 }
