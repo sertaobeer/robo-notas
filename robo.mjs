@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 44: vendas do dia uma a uma para o site achar o motivo da diferença do Zé)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 45: vendas do dia uma a uma para o site achar o motivo da diferença do Zé)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -929,6 +929,24 @@ function mesmoFornecedor(a, b) {
   if (na.includes(nb) || nb.includes(na)) return true;
   const wa = new Set(na.split(" ").filter((w) => w.length >= 4));
   return nb.split(" ").filter((w) => w.length >= 4).some((w) => wa.has(w));
+}
+
+// v45: diz se a nota do item já está na lista de lançadas do Linx. Casa por NÚMERO + SÉRIE (quando os dois têm série).
+// O nome do fornecedor só é exigido quando o item tem nome de verdade. Quando vem só "CNPJ ..." (fornecedor que o robô
+// não tem na lista), número + série bastam — era esse o caso que fazia o robô insistir numa nota já lançada à mão.
+function fornecedorSoCnpj(f) {
+  return !String(f || "").trim() || /^\s*CNPJ[\s:]/i.test(String(f || ""));
+}
+function jaFoiLancada(ja, item) {
+  if (!ja || !ja.lista || !item) return null;
+  const num = String(parseInt(item.numero, 10));
+  const temSerieItem = item.serie != null && String(item.serie).trim() !== "";
+  return ja.lista.find((y) => {
+    if (String(parseInt(y.numero, 10)) !== num) return false;
+    const temSerieY = y.serie != null && String(y.serie).trim() !== "";
+    if (temSerieItem && temSerieY && String(parseInt(y.serie, 10)) !== String(parseInt(item.serie, 10))) return false;
+    return mesmoFornecedor(y.remetente, item.fornecedor) || fornecedorSoCnpj(item.fornecedor);
+  }) || null;
 }
 
 async function lerLancadas(nav, foto, numeroNota = "") {
@@ -1891,7 +1909,7 @@ export async function lerManifestacao() {
           const numX = String(parseInt(x.numero, 10));
           if (nums.has(numX) || x.xml) { filaChecada.push(x); continue; }
           const ja = await lerLancadas(nav, foto, x.numero).catch(() => null);
-          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === numX && mesmoFornecedor(y.remetente, x.fornecedor));
+          const achou = jaFoiLancada(ja, x);
           if (achou) { auto.jaLancadas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: x.numero, fornecedor: x.fornecedor, entrada: achou.entrada, chave: x.chave || "" }); continue; }
           filaChecada.push(x); // não achou em "NF-e importar" nem lançada: mantém na fila
         }
@@ -1904,7 +1922,7 @@ export async function lerManifestacao() {
       // por isso aqui a ordem é invertida: as mais recentes primeiro, dentro do limite de 15 por rodada.
       for (const v of [...verificar].reverse().slice(0, 15)) {
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
-        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
+        const achou = jaFoiLancada(ja, v);
         if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada, chave: v.chave || "" }); continue; }
         if (!fila.some((x) => x.numero === v.numero)) fila.push(v);
       }
@@ -1914,7 +1932,7 @@ export async function lerManifestacao() {
       for (const v of [...(auto.esperando || [])].reverse().slice(0, 8)) {
         if (fila.some((x) => x.numero === v.numero)) continue;
         const ja = await lerLancadas(nav, foto, v.numero).catch(() => null);
-        const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(v.numero, 10)) && mesmoFornecedor(y.remetente, v.fornecedor));
+        const achou = jaFoiLancada(ja, v);
         if (achou) { auto.conferidas++; (auto.conferidasLista = auto.conferidasLista || []).push({ numero: v.numero, fornecedor: v.fornecedor, entrada: achou.entrada, chave: v.chave || "" }); continue; }
         fila.push(v);
       }
@@ -1925,7 +1943,7 @@ export async function lerManifestacao() {
         try {
           // proteção contra lançar duas vezes: se já existe nota lançada com esse número, não lança
           const ja = await lerLancadas(nav, foto, item.numero).catch(() => null);
-          const achou = ja && (ja.lista || []).find((y) => String(parseInt(y.numero, 10)) === String(parseInt(item.numero, 10)) && mesmoFornecedor(y.remetente, item.fornecedor));
+          const achou = jaFoiLancada(ja, item);
           if (achou) {
             auto.resultados.push({ nota: item.numero, chave: item.chave || "", fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
             continue;
