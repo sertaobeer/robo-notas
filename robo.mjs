@@ -1244,29 +1244,78 @@ async function lerCaixaLinx(nav, foto) {
           }
           return "";
         };
-        // cada sangria tem embaixo o detalhe "Forma de pagamento | Operador | Observações | Valor":
-        // a coluna Observações (o motivo que o operador digitou no Linx) vai junto para o site (v43)
-        let hdObs = -1, hdLen = 0;
         for (const tr of document.querySelectorAll("tr")) {
           const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
           const i = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
-          if (i < 0) {
-            const io = c.findIndex((x) => /^Observa[çc][õo]es$/i.test(x));
-            if (io >= 0) { hdObs = io; hdLen = c.length; continue; }
-            const ult = out[out.length - 1];
-            if (ult && hdObs >= 0 && c.length === hdLen && c[hdObs] && !/^Forma de pagamento$/i.test(c[0])) {
-              if (!(ult.obs || "").includes(c[hdObs])) ult.obs = ult.obs ? ult.obs + " · " + c[hdObs] : c[hdObs];
-            }
-            continue;
-          }
-          if (c.length < i + 5) continue;
+          if (i < 0 || c.length < i + 5) continue;
           out.push({ tipo: secao(tr), quando: c[i], operador: c[i + 1], doc: c[i + 2], maquina: c[i + 3], valorTxt: c[i + 4], obs: "" });
-          hdObs = -1;
         }
         return out;
       }).catch(() => []);
       if (lista.length) break;
     }
+    // v46: expande TODOS os detalhes de cada sangria para ler as Observações (motivo)
+    // o "+" fica na 1ª coluna de cada linha de sangria: marca esse elemento e clica de verdade
+    const nMarcados = await frS.evaluate(() => {
+      let n = 0;
+      for (const tr of document.querySelectorAll("tr")) {
+        const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
+        if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x))) continue;
+        const td = tr.children[0];
+        if (!td) continue;
+        const alvo = td.querySelector("img,a,span,button,input,i") || td;
+        alvo.setAttribute("data-rb-exp", "1");
+        n++;
+      }
+      return n;
+    }).catch(() => 0);
+    console.log(`  sangrias: ${nMarcados} linha(s) com "+" para expandir`);
+    const alvos = frS.locator("[data-rb-exp]");
+    const total = await alvos.count().catch(() => 0);
+    for (let k = 0; k < total; k++) {
+      await alvos.nth(k).click({ timeout: 3000 }).catch(() => {});
+      await esperar(500);
+    }
+    await esperar(2000);
+    // agora lê as Observações de cada sangria dos detalhes expandidos
+    lista = await frS.evaluate((antes) => {
+      const out = [];
+      const secao = (el) => {
+        for (let e = el; e; e = e.parentElement) {
+          for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
+            const t = (p.innerText || "").trim();
+            if (/^Sangrias\b/i.test(t)) return "sangria";
+            if (/^Suprimentos\b/i.test(t)) return "suprimento";
+          }
+        }
+        return "";
+      };
+      // v46: busca "Observações" em qualquer linha de cabeçalho da grade inteira
+      // e depois associa a observação à sangria mais recente (pela ordem do DOM)
+      const trs = [...document.querySelectorAll("tr")];
+      let hdObs = -1;
+      for (const tr of trs) {
+        const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
+        const iData = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
+        if (iData >= 0 && c.length >= iData + 5) {
+          out.push({ tipo: secao(tr), quando: c[iData], operador: c[iData + 1], doc: c[iData + 2], maquina: c[iData + 3], valorTxt: c[iData + 4], obs: "" });
+          hdObs = -1;
+          continue;
+        }
+        // procura cabeçalho com "Observações"
+        const io = c.findIndex((x) => /Observa[çc][õo]es/i.test(x));
+        if (io >= 0) { hdObs = io; continue; }
+        // linha de detalhe: pega a coluna Observações
+        const ult = out[out.length - 1];
+        if (ult && hdObs >= 0 && c[hdObs] && !/^(Forma de pagamento|Observa)/i.test(c[0] || "")) {
+          const obsTexto = c[hdObs].trim();
+          if (obsTexto && !(ult.obs || "").includes(obsTexto)) {
+            ult.obs = ult.obs ? ult.obs + " · " + obsTexto : obsTexto;
+          }
+        }
+      }
+      return out;
+    }).catch(() => lista);
     await foto("C3. Sangrias/Suprimentos", JSON.stringify(lista).slice(0, 3000));
     await nav.salvarPaginas("caixa-sangrias").catch(() => {});
     // o turno do dia D vai das 06:00 de D até as 05:59 de D+1 (mesmo corte do site)
@@ -1299,6 +1348,17 @@ async function lerCaixaLinx(nav, foto) {
     await nav.salvarPaginas("caixa-formas-erro").catch(() => {});
   }
 
+  // v46: Pix direto — soma o Pix das vendas do relatório Formas de Pagamento (mais preciso que o cálculo por resto)
+  if (out.pagamentos && out.pagamentos.vendas && out.pagamentos.vendas.length && out.movimento) {
+    const pixDireto = out.pagamentos.vendas.filter((x) => x.f === "pix").reduce((s, x) => s + (x.v || 0), 0);
+    out.movimento.pixDireto = Math.round(pixDireto * 100) / 100;
+    // se temos o valor direto e é diferente do calculado, corrige o formas.pix
+    if (out.movimento.pixDireto > 0.009) {
+      out.movimento.formas.pix = out.movimento.pixDireto;
+      out.movimento.pixCalculado = false;
+    }
+  }
+
   // 3) Alterações de Formas de Pagamento (só avisa quando houver)
   try {
     const frA = await abrirRelatorio(nav, foto, "Tesouraria", "Alterações de Formas de Pagamento", "Selecionar por");
@@ -1319,7 +1379,7 @@ async function lerCaixaLinx(nav, foto) {
   return out;
 }
 // v44: lê o "Relatório Vendas Dinâmico" (Relatórios → Vendas) de D a D+1 e devolve as vendas do turno (06h de D às 06h de D+1),
-// agrupadas por data/hora + origem: { dt, o: "ze"|"local"|outra, v (líquido + frete), n (itens), it: [[produto, qtd], ...] }
+// agrupadas por data/hora + origem: { dt, o: "ze"|"local"|outra, v (líquido + frete), n (itens), br (bruto), ca (cancelado), de (desconto), mg (margem R$), it: [[produto, qtd, código, margem%], ...] }
 async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
   const nome = "Relatório Vendas Dinâmico";
   let fr = null;
@@ -1362,12 +1422,12 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
       return { cab, dados };
     }).catch(() => null);
   let pg = null;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 60; i++) {
     await esperar(1000);
     pg = await lerPagina();
     if (pg && pg.dados.length) break;
   }
-  if (!pg) throw new Error("a grade do Relatório Vendas Dinâmico não apareceu");
+  if (!pg) throw new Error("a grade do Relatório Vendas Dinâmico não apareceu (esperou 60s)");
   // 50 linhas por página (o máximo da grade) para ler menos páginas
   await fr.evaluate(() => {
     const vis = (e) => !!e && e.offsetParent !== null;
@@ -1380,6 +1440,8 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
   const col = (re) => cab.findIndex((c) => re.test(c));
   const iO = col(/^Origem venda$/i), iE = col(/^Emiss[ãa]o$/i), iDp = col(/^Data do Pedido$/i), iH = col(/^Hora$/i), iP = col(/^Produto$/i), iQ = col(/^Quantidade$/i);
   const iLF = col(/^L[íi]quido \+ Frete/i), iL = col(/^L[íi]quido R\$/i), iF = col(/^Frete R\$/i);
+  // v46: colunas extras do Vendas Dinâmico
+  const iCod = col(/^C[óo]digo$/i), iBr = col(/^Bruto R\$/i), iCa = col(/^Cancelado R\$/i), iDe = col(/^Desconto R\$/i), iMg = col(/^Margem R\$/i), iMp = col(/^Margem %$/i);
   const linhas = [];
   const assinatura = (d) => (d.dados[0] || []).join("|") + "#" + d.dados.length;
   const vistas = new Set();
@@ -1419,10 +1481,16 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
     const o = /z[ée]/i.test(oTxt) ? "ze" : /local/i.test(oTxt) ? "local" : oTxt.toLowerCase().slice(0, 20);
     const v = iLF >= 0 ? brNum(r[iLF]) : (brNum(r[iL]) || 0) + (brNum(r[iF]) || 0);
     const k = dt + "|" + o;
-    const x = vendas.get(k) || { dt, o, v: 0, n: 0, it: [] };
+    const x = vendas.get(k) || { dt, o, v: 0, n: 0, br: 0, ca: 0, de: 0, mg: 0, it: [] };
     x.v = Math.round((x.v + (v || 0)) * 100) / 100;
+    // v46: acumula bruto, cancelado, desconto e margem do grupo
+    if (iBr >= 0) x.br = Math.round((x.br + (brNum(r[iBr]) || 0)) * 100) / 100;
+    if (iCa >= 0) x.ca = Math.round((x.ca + (brNum(r[iCa]) || 0)) * 100) / 100;
+    if (iDe >= 0) x.de = Math.round((x.de + (brNum(r[iDe]) || 0)) * 100) / 100;
+    if (iMg >= 0) x.mg = Math.round((x.mg + (brNum(r[iMg]) || 0)) * 100) / 100;
     x.n++;
-    if (x.it.length < 12) x.it.push([String(r[iP] || "").slice(0, 40), brNum(r[iQ])]);
+    // v46: inclui código do produto e margem % no item
+    if (x.it.length < 12) x.it.push([String(r[iP] || "").slice(0, 40), brNum(r[iQ]), iCod >= 0 ? String(r[iCod] || "").slice(0, 20) : "", iMp >= 0 ? brNum(r[iMp]) : null]);
     vendas.set(k, x);
   }
   return [...vendas.values()].sort((a, b) => (a.dt < b.dt ? -1 : 1));
@@ -1515,7 +1583,7 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
     fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
   const ehVenda = (l) => /^\t*\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
   let linhas = [], antes = -1;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     await esperar(1500);
     linhas = await ler();
     const n = linhas.filter(ehVenda).length;
