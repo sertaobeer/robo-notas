@@ -15,6 +15,7 @@
 // Variável: SITE_URL · Modo (variável MODO): valer = avisa no WhatsApp · teste = só gera o relatório
 import { chromium } from "playwright";
 import fs from "node:fs";
+import { execSync } from "node:child_process";
 import { ligarProdutos, divergencias, montarIfood } from "./produtos_comparar.mjs";
 import { prepararListas, acharPar } from "./gelar_par.mjs";
 import { enviarCatalogo } from "./catalogo_disp.mjs";
@@ -215,22 +216,63 @@ const lerLinhasZe = (page) =>
 
 async function foto(page, nome) { await page.screenshot({ path: `${DIR}/${nome}.png`, fullPage: true }).catch(() => {}); }
 
+// o navegador (Chromium) só é instalado quando precisa: se a API do Zé falhar ou se houver bebida para ligar.
+// Assim a rodada normal fica em ~1–2 min (menos minutos gastos no GitHub).
+let navegadorPronto = false;
+async function abrirNavegador() {
+  if (!navegadorPronto) {
+    console.log("Instalando o navegador (só nesta rodada, porque precisa)…");
+    execSync("npx playwright install --with-deps chromium", { stdio: "inherit" });
+    navegadorPronto = true;
+  }
+  return chromium.launch({ headless: true });
+}
+
+// ---- Zé pela API (17/12): a mesma consulta que a página do estoque usa (seller-api.ze.delivery/graphql).
+// Lê os ~3.600 produtos em segundos, em vez de abrir 73 páginas (≈10 min). Se falhar, o robô volta a ler pelas páginas.
+const ZE_API = env.ZE_API_URL || "https://seller-api.ze.delivery/graphql";
+const ZE_LOGIN_Q = "mutation sellerLogin($username: String!, $password: String!) { login(username: $username, password: $password) { accessToken } }";
+const ZE_INV_Q = `query sellerProductInventory($filters: ProductInventoryFiltersInput! $pagination: PaginationInput!) {
+  productInventory(filters: $filters, pagination: $pagination) { items { productVariantId name externalCode isAvailable pricing { consumerPrice } } paginationInfo { page perPage total } } }`;
+async function zeGql(query, variables, token) {
+  const cab = { "Content-Type": "application/json", Accept: "application/json", Origin: "https://seu.ze.delivery", Referer: "https://seu.ze.delivery/" };
+  if (token) { cab.Authorization = "Bearer " + token; cab.Cookie = "seu_ze_access_token=" + token; }
+  const r = await fetch(ZE_API, { method: "POST", headers: cab, body: JSON.stringify({ query, variables }) });
+  const j = await r.json().catch(() => null);
+  if (!j) throw new Error(`a API do Zé respondeu ${r.status} sem dados`);
+  if (j.errors && j.errors.length) throw new Error("a API do Zé recusou: " + j.errors.map((e) => e.message || "?").join("; ").slice(0, 200));
+  return j.data || {};
+}
+async function zeColetaApi() {
+  if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
+  const token = (await zeGql(ZE_LOGIN_Q, { username: env.ZE_USUARIO, password: env.ZE_SENHA })).login?.accessToken;
+  if (!token) throw new Error("a API do Zé não aceitou o login");
+  const vistos = new Map();
+  let total = null;
+  const POR = 200;
+  for (let pagina = 1; pagina <= 200; pagina++) {
+    const inv = (await zeGql(ZE_INV_Q, { filters: {}, pagination: { page: pagina, perPage: POR } }, token)).productInventory || {};
+    const itens = inv.items || [];
+    if (total == null && inv.paginationInfo) total = inv.paginationInfo.total;
+    const antes = vistos.size;
+    for (const x of itens) {
+      const id = String(x.productVariantId || "");
+      if (!id || vistos.has(id)) continue;
+      const preco = x.pricing && x.pricing.consumerPrice != null ? `R$ ${Number(x.pricing.consumerPrice).toFixed(2).replace(".", ",")}` : "";
+      vistos.set(id, { id, nome: String(x.name || ""), ativo: x.isAvailable === true ? true : x.isAvailable === false ? false : null, texto: `${x.name || ""} ${preco}`.trim(), ean: /^\d{8,14}$/.test(String(x.externalCode || "")) ? String(x.externalCode) : "", pagina });
+    }
+    if (!itens.length || vistos.size === antes || (total && vistos.size >= total)) break;
+  }
+  const lista = [...vistos.values()];
+  if (total && lista.length < total * 0.95) throw new Error(`a API do Zé mandou só ${lista.length} de ${total} produtos`);
+  console.log(`Zé pela API: ${lista.length} produtos${total ? ` (o Zé diz ${total})` : ""}`);
+  return lista;
+}
+
 async function zeColeta(browser) {
   if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
-  // diagnóstico (17/12): guarda as chamadas que a página do estoque faz à API do Zé (para o robô ler direto pela API,
-  // em ~1 min em vez de ~10 min abrindo página por página). Só registra; não muda nada na leitura.
-  const api = [];
-  page.on("response", async (resp) => {
-    try {
-      const req = resp.request();
-      if (api.length >= 40 || !/graphql|api/i.test(req.url()) || !["POST", "GET"].includes(req.method()) || !/inventory/.test(page.url())) return;
-      const corpo = (req.postData() || "").slice(0, 6000);
-      const txt = await resp.text().catch(() => "");
-      api.push({ url: req.url().slice(0, 300), metodo: req.method(), status: resp.status(), pagina: page.url().slice(0, 200), pedido: corpo.replace(/"(password|senha|token)"\s*:\s*"[^"]*"/gi, '"$1":"***"'), resposta: txt.slice(0, 4000) });
-    } catch (_) {}
-  });
   await zeEntrar(page);
   const todos = [];
   const vistos = new Set();
@@ -245,7 +287,6 @@ async function zeColeta(browser) {
     if (!novas.length) break;
   }
   await ctx.close();
-  try { fs.writeFileSync(`${DIR}/ze-api.json`, JSON.stringify(api, null, 1)); console.log(`Diagnóstico: ${api.length} chamadas da API do Zé salvas em ze-api.json`); } catch (_) {}
   return todos;
 }
 async function abrirPaginaZe(page, p) {
@@ -361,7 +402,7 @@ async function gelarRodar(gel, ze, ifood, pares) {
   for (const x of prontos) for (const a of x.ze || []) { const z = zePorId.get(String(a.id)); if (z && z.ativo !== true) zeLigarIds.set(String(a.id), z); }
   let zeRes = {};
   if (ligar && zeLigarIds.size) {
-    const browser = await chromium.launch({ headless: true });
+    const browser = await abrirNavegador();
     try { zeRes = await zeLigar(browser, [...zeLigarIds.values()]); } finally { await browser.close(); }
   }
   const linhasMsg = [];
@@ -417,10 +458,15 @@ try {
   const ifood = montarIfood(dados);
   ifoodG = ifood;
 
-  const browser = await chromium.launch({ headless: true });
   let ze;
-  try { ze = (await zeColeta(browser)).map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) })); }
-  finally { await browser.close(); }
+  try { ze = await zeColetaApi(); }
+  catch (e) {
+    console.log("Zé pela API falhou (" + e.message + "): leio pelas páginas, como antes.");
+    const browser = await abrirNavegador();
+    try { ze = await zeColeta(browser); }
+    finally { await browser.close(); }
+  }
+  ze = ze.map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) }));
   if (!ze.length) throw new Error("Zé: não li nenhum produto (a página do estoque mudou?)");
   zeG = ze;
   await enviarCatalogo(ze); // catálogo da loja: disponível/indisponível (se der erro, só avisa no registro)
