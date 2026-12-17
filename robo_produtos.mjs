@@ -70,6 +70,20 @@ async function enviarCaixa(texto) {
   console.log("Mandei a lista no grupo CAIXA.");
 }
 
+// mensagem dos produtos diferentes (a mesma vai para o grupo CAIXA e para o site, botão "Status dos produtos")
+function textoProdutos(ligadoZe, ligadoIfood, ms) {
+  const n = ligadoZe.length + ligadoIfood.length;
+  const t = hora(new Date(ms).toISOString());
+  const quando = `${t.slice(0, 5)} · ${t.slice(-5)}`;
+  if (!n) return `✅ *Tudo igual no Zé e no iFood*\n${quando}\nTodos os produtos estão com o mesmo status nos dois apps.`;
+  const porNome = (a, b) => a.ze.nome.localeCompare(b.ze.nome, "pt-BR");
+  const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length})\n${[...lista].sort(porNome).map((p, i) => `${i + 1}. ${p.ze.nome}`).join("\n")}\n` : "");
+  return `🍺 *Produtos diferentes no Zé e no iFood*\n${quando} · ${n} produto${n > 1 ? "s" : ""}\n` +
+    bloco("🟢 *Ligado no Zé* · 🔴 *desligado no iFood*", ligadoZe) +
+    bloco("🔴 *Desligado no Zé* · 🟢 *ligado no iFood*", ligadoIfood) +
+    `\n👉 Tem no estoque? Ligue nos dois. Acabou? Desligue nos dois.`;
+}
+
 async function buscarIfood() {
   const url = String(env.SITE_URL || "").replace(/\/+$/, "");
   if (!url || !env.ROBO_TOKEN) throw new Error("faltam SITE_URL (variável) ou ROBO_TOKEN (segredo)");
@@ -119,7 +133,7 @@ async function escreverXlsx(arquivo, abas) {
 
 // Planilha PRINCIPAL (vai para o site, botão "Status dos produtos"): só a comparação lado a lado dos produtos
 // com status diferente. As listas completas ficam num arquivo separado, só para diagnóstico no GitHub.
-async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso }) {
+async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem }) {
   const quando = new Date().toISOString();
   const difs = [...ligadoZe, ...ligadoIfood].sort(porNome);
   const statusIfood = (p) => (p.grupo || [p.ifood]).some((f) => f.ativo);
@@ -154,7 +168,7 @@ async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfo
     const url = String(env.SITE_URL || "").replace(/\/+$/, "");
     const r = await fetch(url + "/api/robo/produtos", {
       method: "POST", headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-      body: JSON.stringify({ quando, quandoIfood: quandoIfoodIso, diferencas: difs.length, ligadoZe: ligadoZe.length, ligadoIfood: ligadoIfood.length, base64: fs.readFileSync(principal).toString("base64") }),
+      body: JSON.stringify({ quando, quandoIfood: quandoIfoodIso, diferencas: difs.length, ligadoZe: ligadoZe.length, ligadoIfood: ligadoIfood.length, mensagem, base64: fs.readFileSync(principal).toString("base64") }),
     });
     const j = await r.json().catch(() => ({}));
     console.log(r.ok ? "Planilha enviada ao site (botão Status dos produtos)." : `O site não aceitou a planilha (${r.status}: ${j.erro || ""}). O site já foi atualizado no Cloudflare?`);
@@ -406,17 +420,21 @@ try {
   paresG = pares;
   if (ifoodVelho) throw new Error("lista do iFood desatualizada: " + ifoodVelho);
   const { ligadoZe, ligadoIfood } = divergencias(pares);
+  // na mensagem (grupo CAIXA e site) só entram pares com certeza Alta/Média/Certa: par "Baixa" pode ser produto errado
+  // (ex.: Sukita 2L × Sukita Tubaína) e o aviso nunca pararia. Os de certeza baixa ficam só na planilha.
+  const confiavel = (p) => certeza(p) !== "Baixa";
+  const msgZe = ligadoZe.filter(confiavel), msgIfood = ligadoIfood.filter(confiavel);
   console.log(`Ligados Zé↔iFood: ${pares.length} (EAN ${pares.filter((p) => p.como === "EAN").length}, nome ${pares.filter((p) => p.como === "nome").length}, manual ${pares.filter((p) => p.como === "vínculo manual").length}) · sem par: ${semPar.length} · ignorados: ${ignorados.length}`);
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
 
   // relatórios (ficam no "Artifacts" da rodada, no GitHub)
-  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso });
+  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs) });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
   // aviso no grupo CAIXA: a cada rodada (30 em 30 min), a lista INTEIRA, só se houver diferença.
   // Chegando aqui as duas leituras são recentes: Zé lido agora e iFood com no máximo IFOOD_VELHO_MIN minutos.
   const chave = (p) => `${p.ze.id}|${p.ifood.id}|${p.ze.ativo ? 1 : 0}`;
-  const atuais = new Map([...ligadoZe, ...ligadoIfood].map((p) => [chave(p), p]));
+  const atuais = new Map([...msgZe, ...msgIfood].map((p) => [chave(p), p]));
   const resolvidas = Object.keys(memoria.abertas).filter((k) => !atuais.has(k));
   const abertas = {};
   for (const k of atuais.keys()) abertas[k] = memoria.abertas[k] || agoraMs;
@@ -432,13 +450,7 @@ try {
     console.log(`iFood com ${ifoodLigados} ligados (antes ${ligadosAntes}): leitura parece incompleta, não mando no CAIXA.`);
     if (podeAvisar("ifood-estranho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ A leitura do iFood veio com só ${ifoodLigados} produtos ligados (antes eram ${ligadosAntes}). Não mandei a lista no grupo CAIXA para não avisar errado. Confira o computador da loja (iFood aberto e logado).`); marcouAviso("ifood-estranho"); }
   } else if (atuais.size) {
-    const porNome = (a, b) => a.ze.nome.localeCompare(b.ze.nome, "pt-BR");
-    const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length})\n${[...lista].sort(porNome).map((p, i) => `${i + 1}. ${p.ze.nome}`).join("\n")}\n` : "");
-    const agoraTxt = hora(new Date(agoraMs).toISOString());
-    const texto = `🍺 *Produtos diferentes no Zé e no iFood*\n${agoraTxt.slice(0, 5)} · ${agoraTxt.slice(-5)} · ${atuais.size} produto${atuais.size > 1 ? "s" : ""}\n` +
-      bloco("🟢 *Ligado no Zé* · 🔴 *desligado no iFood*", ligadoZe) +
-      bloco("🔴 *Desligado no Zé* · 🟢 *ligado no iFood*", ligadoIfood) +
-      `\n👉 Tem no estoque? Ligue nos dois. Acabou? Desligue nos dois.\nNovo aviso em 30 min, até ficar tudo igual.`;
+    const texto = textoProdutos(msgZe, msgIfood, agoraMs) + `\nNovo aviso em 30 min, até ficar tudo igual.`;
     try { await enviarCaixa(texto); memoria.caixaPendente = true; delete memoria.avisos["caixa-erro"]; }
     catch (e) {
       console.error("ERRO no grupo CAIXA:", e.message);
@@ -446,9 +458,8 @@ try {
     }
   } else if (memoria.caixaPendente) {
     // tinha mandado lista antes e agora zerou: avisa UMA vez que está tudo igual, depois fica em silêncio
-    const agoraTxt = hora(new Date(agoraMs).toISOString());
     try {
-      await enviarCaixa(`✅ *Tudo igual no Zé e no iFood*\n${agoraTxt.slice(0, 5)} · ${agoraTxt.slice(-5)}\nTodos os produtos estão com o mesmo status nos dois apps. Obrigado!`);
+      await enviarCaixa(textoProdutos([], [], agoraMs) + " Obrigado!");
       memoria.caixaPendente = false;
     } catch (e) { console.error("ERRO no grupo CAIXA (aviso de tudo igual):", e.message); }
   } else console.log("Tudo igual nos dois apps. ✅ (nada mandado no grupo CAIXA)");
