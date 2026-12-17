@@ -233,7 +233,7 @@ async function abrirNavegador() {
 const ZE_API = env.ZE_API_URL || "https://seller-api.ze.delivery/graphql";
 const ZE_LOGIN_Q = "mutation sellerLogin($username: String!, $password: String!) { login(username: $username, password: $password) { accessToken } }";
 const ZE_INV_Q = `query sellerProductInventory($filters: ProductInventoryFiltersInput! $pagination: PaginationInput!) {
-  productInventory(filters: $filters, pagination: $pagination) { items { productVariantId name externalCode isAvailable pricing { consumerPrice } } paginationInfo { page perPage total } } }`;
+  productInventory(filters: $filters, pagination: $pagination) { items { productVariantId name externalCode isAvailable pricing { consumerPrice } } paginationInfo { page perPage total } unavailableService { type } } }`;
 async function zeGql(query, variables, token) {
   const cab = { "Content-Type": "application/json", Accept: "application/json", Origin: "https://seu.ze.delivery", Referer: "https://seu.ze.delivery/" };
   if (token) { cab.Authorization = "Bearer " + token; cab.Cookie = "seu_ze_access_token=" + token; }
@@ -249,11 +249,12 @@ async function zeColetaApi() {
   if (!token) throw new Error("a API do Zé não aceitou o login");
   const vistos = new Map();
   let total = null;
-  const POR = 200;
+  const POR = 50; // igual à página do estoque (com 200 o Zé devolveu lista vazia)
   for (let pagina = 1; pagina <= 200; pagina++) {
     const inv = (await zeGql(ZE_INV_Q, { filters: {}, pagination: { page: pagina, perPage: POR } }, token)).productInventory || {};
     const itens = inv.items || [];
     if (total == null && inv.paginationInfo) total = inv.paginationInfo.total;
+    if (pagina === 1 && !itens.length) throw new Error("a API do Zé mandou a 1ª página vazia: " + JSON.stringify({ paginationInfo: inv.paginationInfo || null, unavailableService: inv.unavailableService || null }).slice(0, 200));
     const antes = vistos.size;
     for (const x of itens) {
       const id = String(x.productVariantId || "");
@@ -264,6 +265,7 @@ async function zeColetaApi() {
     if (!itens.length || vistos.size === antes || (total && vistos.size >= total)) break;
   }
   const lista = [...vistos.values()];
+  if (lista.length < 100) throw new Error(`a API do Zé mandou só ${lista.length} produtos`);
   if (total && lista.length < total * 0.95) throw new Error(`a API do Zé mandou só ${lista.length} de ${total} produtos`);
   console.log(`Zé pela API: ${lista.length} produtos${total ? ` (o Zé diz ${total})` : ""}`);
   return lista;
