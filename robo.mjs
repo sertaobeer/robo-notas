@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 45: vendas do dia uma a uma para o site achar o motivo da diferença do Zé)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -131,6 +131,8 @@ class Navegador {
     return ultimo;
   }
   async salvarPaginas(nome) {
+    // v46e: no modo caixa só guarda as páginas quando deu erro (ou no login), para ganhar tempo
+    if (CAIXA_RAPIDO && !/erro|login/i.test(String(nome))) return [];
     fs.mkdirSync(`${PASTA}/paginas`, { recursive: true });
     const lista = [];
     let i = 0;
@@ -150,6 +152,8 @@ class Navegador {
   }
 }
 const LIB_JS = LIB;
+// v46e: no modo caixa o robô não tira foto de cada passo (só de erro). Para voltar a tirar todas: segredo/variável FOTOS=sim
+const CAIXA_RAPIDO = (env.MODO || "").trim() === "caixa" && (env.FOTOS || "").trim() !== "sim";
  
 // clica como uma pessoa (mouse de verdade) no texto pedido, procurando em todas as janelas e quadros
 async function clicarReal(nav, texto, exato) {
@@ -1069,7 +1073,7 @@ async function abrirRelatorio(nav, foto, grupo, nome, textoDaTela) {
     await esperar(900);
     if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false });
     if (await esperarTexto(nav, textoDaTela, 40)) {
-      await esperar(1500);
+      await esperar(CAIXA_RAPIDO ? 600 : 1500);
       await foto(`C. Relatório ${grupo} → ${nome}`);
       for (const fr of nav.page.frames()) if (await fr.evaluate((t) => (document.body ? document.body.innerText : "").includes(t), textoDaTela).catch(() => false)) return fr;
     }
@@ -1148,7 +1152,9 @@ async function lerCaixaLinx(nav, foto) {
   const amanha = new Date(dia + "T12:00:00Z");
   amanha.setUTCDate(amanha.getUTCDate() + 1);
   const amanhaISO = amanha.toISOString().slice(0, 10);
-  const out = { dia, avisos: [] };
+  const out = { dia, avisos: [], tempos: {} };
+  const t0 = Date.now();
+  const marca = (nome) => { out.tempos[nome] = Math.round((Date.now() - t0) / 1000); console.log(`  ⏱️ ${nome}: ${out.tempos[nome]} s`); };
   // o resumo do Início só aparece antes de abrir os relatórios
   const resumoInicio = await lerResumoInicio(nav).catch(() => null);
  
@@ -1274,9 +1280,9 @@ async function lerCaixaLinx(nav, foto) {
     const total = await alvos.count().catch(() => 0);
     for (let k = 0; k < total; k++) {
       await alvos.nth(k).click({ timeout: 3000 }).catch(() => {});
-      await esperar(500);
+      await esperar(CAIXA_RAPIDO ? 300 : 500);
     }
-    await esperar(2000);
+    await esperar(total ? (CAIXA_RAPIDO ? 1500 : 2000) : 0);
     // agora lê as Observações de cada sangria dos detalhes expandidos
     lista = await frS.evaluate((antes) => {
       const out = [];
@@ -1328,6 +1334,21 @@ async function lerCaixaLinx(nav, foto) {
     out.avisos.push("Não consegui ler as sangrias: " + String(e.message || e).slice(0, 120));
   }
  
+  marca("movimentacao_e_sangrias");
+  // v46e: manda JÁ ao site o que é mais importante (Movimentação do Turno + sangrias), sem esperar os relatórios lentos.
+  // O Pix fica de fora neste 1º envio: ele vem no envio final, pelo relatório Formas de Pagamento (mais preciso).
+  if (env.SITE_URL && env.ROBO_TOKEN && (out.movimento || (out.sangrias || []).length)) {
+    try {
+      const mov = out.movimento ? { ...out.movimento, formas: { ...out.movimento.formas } } : undefined;
+      if (mov) delete mov.formas.pix;
+      const r1 = await enviarCaixaAoSite({ ...out, movimento: mov, parcial: true });
+      out.parcial = { preenchidos: (r1 && r1.preenchidos) || [], fechado: !!(r1 && r1.fechado) };
+      marca("primeiro_envio_ao_site");
+    } catch (e) {
+      console.log("  envio antecipado falhou (vai no final): " + String(e.message || e).slice(0, 150));
+    }
+  }
+
   // 2b) v44: Relatórios → Vendas → Relatório Vendas Dinâmico: cada item vendido com origem (Local / Zé Delivery) e hora.
   // Agrupando por hora + origem dá cada venda do Linx; o site cruza venda a venda com os pedidos do Zé e diz o motivo da diferença.
   try {
@@ -1338,6 +1359,7 @@ async function lerCaixaLinx(nav, foto) {
     await nav.salvarPaginas("caixa-vendas-erro").catch(() => {});
   }
 
+  marca("vendas_dinamico");
   // 2c) v45: Relatórios → Financeiro → Formas de Pagamento (Analítico + Expandido): cada venda com a forma de pagamento,
   // o nº da nota, o cliente e o valor. O site cruza com os pedidos do Zé/iFood e acha o motivo da sobra/falta.
   try {
@@ -1348,6 +1370,7 @@ async function lerCaixaLinx(nav, foto) {
     await nav.salvarPaginas("caixa-formas-erro").catch(() => {});
   }
 
+  marca("formas_pagamento");
   // v46: Pix direto — soma o Pix das vendas do relatório Formas de Pagamento (mais preciso que o cálculo por resto)
   if (out.pagamentos && out.pagamentos.vendas && out.pagamentos.vendas.length && out.movimento) {
     const pixDireto = out.pagamentos.vendas.filter((x) => x.f === "pix").reduce((s, x) => s + (x.v || 0), 0);
@@ -1366,7 +1389,13 @@ async function lerCaixaLinx(nav, foto) {
     await preencherDepoisDe(frA, "Data Final", diaBR);
     const antes = nav.alertas.length;
     await clicarOK(frA);
-    await esperar(6000);
+    // v46e: antes esperava 6 s fixos; agora sai assim que aparece o aviso ou a grade
+    for (let i = 0; i < 12; i++) {
+      await esperar(500);
+      if (nav.alertas.length > antes) break;
+      const temLinha = await frA.evaluate(() => [...document.querySelectorAll("tr")].some((tr) => /\d{2}\/\d{2}\/\d{4}/.test(tr.innerText || ""))).catch(() => false);
+      if (temLinha && i >= 3) break;
+    }
     const semNada = nav.alertas.slice(antes).some((a) => /N[ãa]o existem altera/i.test(a));
     if (!semNada) {
       const linhas = await frA.evaluate(() => [...document.querySelectorAll("tr")].map((tr) => (tr.innerText || "").replace(/\s+/g, " ").trim()).filter((t) => /\d{2}\/\d{2}\/\d{4}/.test(t)).slice(0, 30)).catch(() => []);
@@ -1376,6 +1405,7 @@ async function lerCaixaLinx(nav, foto) {
   } catch (e) {
     out.avisos.push("Não consegui ler as alterações de forma de pagamento.");
   }
+  marca("total");
   return out;
 }
 // v44: lê o "Relatório Vendas Dinâmico" (Relatórios → Vendas) de D a D+1 e devolve as vendas do turno (06h de D às 06h de D+1),
@@ -1432,9 +1462,17 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
   await fr.evaluate(() => {
     const vis = (e) => !!e && e.offsetParent !== null;
     const c = [...document.querySelectorAll("div,span,a")].filter((e) => vis(e) && e.children.length === 0 && (e.innerText || "").trim() === "50" && /page|pag/i.test((e.className || "") + " " + ((e.parentElement && e.parentElement.className) || "")));
-    if (c.length) c[c.length - 1].click();
+    if (c.length) { c[c.length - 1].click(); return true; }
+    return false;
+  }).then(async (clicou) => {
+    // v46e: antes 2,5 s fixos; agora espera a grade crescer (até 5 s)
+    const n0 = pg.dados.length;
+    for (let i = 0; i < (clicou ? 10 : 0); i++) {
+      await esperar(500);
+      const p2 = await lerPagina();
+      if (p2 && p2.dados.length > n0) { pg = p2; return; }
+    }
   }).catch(() => {});
-  await esperar(2500);
   pg = (await lerPagina()) || pg;
   const cab = pg.cab;
   const col = (re) => cab.findIndex((c) => re.test(c));
@@ -1458,8 +1496,8 @@ async function lerVendasDinamico(nav, foto, dia, amanhaISO) {
       }, pag).catch(() => false);
       if (!clicou) break;
       let novo = null;
-      for (let i = 0; i < 15; i++) {
-        await esperar(800);
+      for (let i = 0; i < 30; i++) {
+        await esperar(400);
         novo = await lerPagina();
         if (novo && !vistas.has(assinatura(novo))) break;
       }
@@ -1582,12 +1620,14 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
   const ler = () =>
     fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
   const ehVenda = (l) => /^\t*\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
-  let linhas = [], antes = -1;
-  for (let i = 0; i < 80; i++) {
-    await esperar(1500);
+  let linhas = [], antes = -1, iguais = 0;
+  for (let i = 0; i < 150; i++) {
+    await esperar(800);
     linhas = await ler();
     const n = linhas.filter(ehVenda).length;
-    if (n && n === antes) break;
+    // v46e: lê a cada 0,8 s e para quando a grade fica 2 leituras seguidas sem crescer (antes: 1,5 s)
+    iguais = n && n === antes ? iguais + 1 : 0;
+    if (iguais >= 2) break;
     antes = n;
   }
   await foto("C7. Formas de Pagamento: resultado", `${linhas.filter(ehVenda).length} vendas`);
@@ -1750,7 +1790,11 @@ export async function lerManifestacao() {
   });
   const page = await context.newPage();
   const nav = new Navegador(context, page);
-  const foto = async (nome, info) => { nav.passo = nome; passos.push({ nome, info, img: await nav.foto().catch(() => "") }); };
+  const foto = async (nome, info) => {
+    nav.passo = nome;
+    const pular = CAIXA_RAPIDO && !/^0|erro|n[ãa]o |login/i.test(String(nome));
+    passos.push({ nome, info, img: pular ? "" : await nav.foto().catch(() => "") });
+  };
   let notas = [];
   let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null;
   try {
@@ -2414,7 +2458,14 @@ async function main() {
     let ok = false;
     try {
       if (cx.movimento || (cx.sangrias || []).length) {
+        const parcial = cx.parcial;
+        delete cx.parcial;
         const resp = await enviarCaixaAoSite(cx);
+        // v46e: junta o que foi preenchido no 1º envio (Movimentação/Sangrias) com o envio final
+        if (parcial) {
+          resp.preenchidos = [...new Set([...(parcial.preenchidos || []), ...((resp && resp.preenchidos) || [])])];
+          resp.fechado = resp.fechado || parcial.fechado;
+        }
         ok = true;
         const m = cx.movimento || {};
         const f = m.formas || {};
