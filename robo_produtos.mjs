@@ -219,6 +219,18 @@ async function zeColeta(browser) {
   if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
+  // diagnóstico (17/12): guarda as chamadas que a página do estoque faz à API do Zé (para o robô ler direto pela API,
+  // em ~1 min em vez de ~10 min abrindo página por página). Só registra; não muda nada na leitura.
+  const api = [];
+  page.on("response", async (resp) => {
+    try {
+      const req = resp.request();
+      if (api.length >= 40 || !/graphql|api/i.test(req.url()) || !["POST", "GET"].includes(req.method()) || !/inventory/.test(page.url())) return;
+      const corpo = (req.postData() || "").slice(0, 6000);
+      const txt = await resp.text().catch(() => "");
+      api.push({ url: req.url().slice(0, 300), metodo: req.method(), status: resp.status(), pagina: page.url().slice(0, 200), pedido: corpo.replace(/"(password|senha|token)"\s*:\s*"[^"]*"/gi, '"$1":"***"'), resposta: txt.slice(0, 4000) });
+    } catch (_) {}
+  });
   await zeEntrar(page);
   const todos = [];
   const vistos = new Set();
@@ -233,6 +245,7 @@ async function zeColeta(browser) {
     if (!novas.length) break;
   }
   await ctx.close();
+  try { fs.writeFileSync(`${DIR}/ze-api.json`, JSON.stringify(api, null, 1)); console.log(`Diagnóstico: ${api.length} chamadas da API do Zé salvas em ze-api.json`); } catch (_) {}
   return todos;
 }
 async function abrirPaginaZe(page, p) {
