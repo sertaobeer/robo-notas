@@ -8,18 +8,27 @@
 // 3) Liga cada produto do Zé ao do iFood (vínculo manual → EAN → nome parecido) e avisa no WhatsApp os que
 //    estão ligados num app e desligados no outro.
 // Segredos: ZE_USUARIO, ZE_SENHA, ROBO_TOKEN, API_URL, API_TOKEN, LEMBRETE_ID (opcional: PRODUTOS_DESTINO_ID)
+// 17/12: a lista dos produtos diferentes vai para o grupo do WhatsApp cujo nome tem "CAIXA" (acho sozinho pela Green API),
+// a cada rodada (de 30 em 30 min), SÓ se houver diferença e SÓ se as duas leituras forem recentes.
+// Os outros avisos (extensão parada, erro, bebidas gelando) continuam no PRODUTOS_DESTINO_ID / LEMBRETE_ID.
+// Opcional: segredo CAIXA_GRUPO_ID (id do grupo, ...@g.us) para não precisar procurar pelo nome.
 // Variável: SITE_URL · Modo (variável MODO): valer = avisa no WhatsApp · teste = só gera o relatório
 import { chromium } from "playwright";
 import fs from "node:fs";
 import { ligarProdutos, divergencias, montarIfood } from "./produtos_comparar.mjs";
 import { prepararListas, acharPar } from "./gelar_par.mjs";
 import { enviarCatalogo } from "./catalogo_disp.mjs";
+import { enviarZeStatus } from "./ze_status.mjs"; // desligados com estoque (site 14g)
 const env = process.env;
 const BASE = (env.ZE_URL || "https://seu.ze.delivery").replace(/\/+$/, "");
 const DIR = "diagnostico-produtos";
 const MEM = "dados-produtos"; // memória entre as rodadas (guardada pelo GitHub em cache)
 const MODO = (env.MODO || "valer").trim();
-const IFOOD_VELHO_MIN = Number(env.IFOOD_VELHO_MIN || 75); // lista "Em venda" mais velha que isso não serve para comparar
+const IFOOD_VELHO_MIN = Number(env.IFOOD_VELHO_MIN || 45); // lista "Em venda" mais velha que isso não serve para comparar
+// janela do grupo CAIXA (hora de Brasília): 9h30 às 22h (+10 min de folga, porque o GitHub às vezes atrasa a rodada)
+const CAIXA_INI = env.CAIXA_INICIO || "09:30", CAIXA_FIM = env.CAIXA_FIM || "22:10";
+const horaBr = () => new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false });
+const naJanelaCaixa = () => { const h = horaBr(); return h >= CAIXA_INI && h <= CAIXA_FIM; };
 const REPETIR_H = Number(env.REPETIR_HORAS || 3); // de quanto em quanto tempo lembrar de novo as diferenças que continuam
 fs.mkdirSync(DIR, { recursive: true });
 fs.mkdirSync(MEM, { recursive: true });
@@ -34,6 +43,31 @@ async function enviarWhatsApp(texto) {
   if (!base || !env.API_TOKEN || !para) { console.log("WhatsApp não configurado (API_URL/API_TOKEN/LEMBRETE_ID)\n" + texto); return; }
   const r = await fetch(`${base}/sendMessage/${env.API_TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: para, message: texto }) }).catch((e) => ({ ok: false, status: e.message }));
   if (!r.ok) console.error("WhatsApp falhou:", r.status);
+}
+
+// grupo CAIXA: segredo CAIXA_GRUPO_ID ou o grupo do WhatsApp cujo nome começa com / tem "CAIXA"
+async function grupoCaixa() {
+  if (env.CAIXA_GRUPO_ID) return String(env.CAIXA_GRUPO_ID).trim();
+  const base = String(env.API_URL || "").trim().replace(/\/+$/, "");
+  if (!base || !env.API_TOKEN) throw new Error("WhatsApp não configurado (API_URL/API_TOKEN)");
+  const r = await fetch(`${base}/getContacts/${env.API_TOKEN}`);
+  if (!r.ok) throw new Error("a Green API respondeu " + r.status + " ao procurar o grupo CAIXA");
+  const l = await r.json().catch(() => []);
+  const grupos = (Array.isArray(l) ? l : []).filter((c) => c && String(c.id || "").endsWith("@g.us")).map((c) => ({ id: String(c.id), nome: String(c.name || c.contactName || "") }));
+  const sem = (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+  const achado = grupos.find((g) => sem(g.nome).startsWith("CAIXA")) || grupos.find((g) => /\bCAIXA\b/.test(sem(g.nome)));
+  if (!achado) throw new Error(`não achei grupo com "CAIXA" no nome (o número do robô está no grupo?). Grupos vistos: ${grupos.map((g) => g.nome).slice(0, 15).join(", ")}`);
+  console.log(`Grupo CAIXA: ${achado.nome}`);
+  return achado.id;
+}
+
+async function enviarCaixa(texto) {
+  if (MODO !== "valer") { console.log("(modo teste: não mando no grupo CAIXA)\n" + texto); return; }
+  const base = String(env.API_URL || "").trim().replace(/\/+$/, "");
+  const para = await grupoCaixa();
+  const r = await fetch(`${base}/sendMessage/${env.API_TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: para, message: texto }) }).catch((e) => ({ ok: false, status: e.message }));
+  if (!r.ok) throw new Error("não consegui mandar no grupo CAIXA (WhatsApp respondeu " + r.status + ")");
+  console.log("Mandei a lista no grupo CAIXA.");
 }
 
 async function buscarIfood() {
@@ -368,6 +402,7 @@ try {
 
   const vinculos = lerJson("produtos-vinculos.json", {});
   const { pares, semPar, ignorados } = ligarProdutos(ze, ifood, vinculos);
+  await enviarZeStatus(ze, pares); // site: "Desligados com estoque" (se falhar, só registra)
   paresG = pares;
   if (ifoodVelho) throw new Error("lista do iFood desatualizada: " + ifoodVelho);
   const { ligadoZe, ligadoIfood } = divergencias(pares);
@@ -378,30 +413,46 @@ try {
   await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
-  // aviso: diferenças novas na hora; as que continuam, de novo a cada REPETIR_HORAS
+  // aviso no grupo CAIXA: a cada rodada (30 em 30 min), a lista INTEIRA, só se houver diferença.
+  // Chegando aqui as duas leituras são recentes: Zé lido agora e iFood com no máximo IFOOD_VELHO_MIN minutos.
   const chave = (p) => `${p.ze.id}|${p.ifood.id}|${p.ze.ativo ? 1 : 0}`;
   const atuais = new Map([...ligadoZe, ...ligadoIfood].map((p) => [chave(p), p]));
-  const novas = [...atuais.keys()].filter((k) => !memoria.abertas[k]);
   const resolvidas = Object.keys(memoria.abertas).filter((k) => !atuais.has(k));
   const abertas = {};
   for (const k of atuais.keys()) abertas[k] = memoria.abertas[k] || agoraMs;
   memoria.abertas = abertas;
-  const lembrar = atuais.size > 0 && podeAvisar("lembrete");
-  if (novas.length || lembrar) {
-    const linha = (p) => `• ${p.ze.nome}`;
-    const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length}):\n${lista.slice(0, 25).map(linha).join("\n")}${lista.length > 25 ? `\n…e mais ${lista.length - 25}` : ""}\n` : "");
-    const soNovas = !lembrar;
-    const fZe = soNovas ? ligadoZe.filter((p) => novas.includes(chave(p))) : ligadoZe;
-    const fIf = soNovas ? ligadoIfood.filter((p) => novas.includes(chave(p))) : ligadoIfood;
-    const texto = `🍺 *Produtos Zé × iFood*${soNovas ? " – diferença nova" : ` – ${atuais.size} diferença(s)`}\n` +
-      bloco("🟢 *LIGADO no Zé* e DESLIGADO no iFood", fZe) +
-      bloco("🔴 *DESLIGADO no Zé* e LIGADO no iFood", fIf) +
-      `\nConfira e deixe igual nos dois apps. (iFood lido às ${hora(quandoIfoodIso).slice(-5)})\nPlanilha lado a lado: site da conferência › menu › *Status dos produtos*.`;
-    await enviarWhatsApp(texto);
-    if (lembrar) marcouAviso("lembrete");
-  } else console.log(atuais.size ? "Nada novo para avisar (as diferenças já foram avisadas)." : "Tudo igual nos dois apps. ✅");
+  // trava de segurança: se a lista "Em venda" do iFood veio bem menor que de costume (leitura pela metade),
+  // a comparação não é confiável → não manda no CAIXA e avisa no destino de sempre.
+  const ifoodLigados = ifood.filter((x) => x.ativo === true).length;
+  const ligadosAntes = memoria.ifoodLigados || 0;
+  const leituraEstranha = ligadosAntes >= 50 && ifoodLigados < ligadosAntes * 0.6;
+  if (!leituraEstranha) memoria.ifoodLigados = ifoodLigados;
+  if (!naJanelaCaixa()) { memoria.caixaPendente = false; console.log(`Fora do horário do grupo CAIXA (${CAIXA_INI}–${CAIXA_FIM}, agora ${horaBr()}): não mando a lista.`); }
+  else if (atuais.size && leituraEstranha) {
+    console.log(`iFood com ${ifoodLigados} ligados (antes ${ligadosAntes}): leitura parece incompleta, não mando no CAIXA.`);
+    if (podeAvisar("ifood-estranho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ A leitura do iFood veio com só ${ifoodLigados} produtos ligados (antes eram ${ligadosAntes}). Não mandei a lista no grupo CAIXA para não avisar errado. Confira o computador da loja (iFood aberto e logado).`); marcouAviso("ifood-estranho"); }
+  } else if (atuais.size) {
+    const porNome = (a, b) => a.ze.nome.localeCompare(b.ze.nome, "pt-BR");
+    const bloco = (titulo, lista) => (lista.length ? `\n${titulo} (${lista.length})\n${[...lista].sort(porNome).map((p, i) => `${i + 1}. ${p.ze.nome}`).join("\n")}\n` : "");
+    const agoraTxt = hora(new Date(agoraMs).toISOString());
+    const texto = `🍺 *Produtos diferentes no Zé e no iFood*\n${agoraTxt.slice(0, 5)} · ${agoraTxt.slice(-5)} · ${atuais.size} produto${atuais.size > 1 ? "s" : ""}\n` +
+      bloco("🟢 *Ligado no Zé* · 🔴 *desligado no iFood*", ligadoZe) +
+      bloco("🔴 *Desligado no Zé* · 🟢 *ligado no iFood*", ligadoIfood) +
+      `\n👉 Tem no estoque? Ligue nos dois. Acabou? Desligue nos dois.\nNovo aviso em 30 min, até ficar tudo igual.`;
+    try { await enviarCaixa(texto); memoria.caixaPendente = true; delete memoria.avisos["caixa-erro"]; }
+    catch (e) {
+      console.error("ERRO no grupo CAIXA:", e.message);
+      if (podeAvisar("caixa-erro")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n❌ Não consegui mandar a lista no grupo CAIXA: ${String(e.message).slice(0, 250)}`); marcouAviso("caixa-erro"); }
+    }
+  } else if (memoria.caixaPendente) {
+    // tinha mandado lista antes e agora zerou: avisa UMA vez que está tudo igual, depois fica em silêncio
+    const agoraTxt = hora(new Date(agoraMs).toISOString());
+    try {
+      await enviarCaixa(`✅ *Tudo igual no Zé e no iFood*\n${agoraTxt.slice(0, 5)} · ${agoraTxt.slice(-5)}\nTodos os produtos estão com o mesmo status nos dois apps. Obrigado!`);
+      memoria.caixaPendente = false;
+    } catch (e) { console.error("ERRO no grupo CAIXA (aviso de tudo igual):", e.message); }
+  } else console.log("Tudo igual nos dois apps. ✅ (nada mandado no grupo CAIXA)");
   if (resolvidas.length) console.log(`${resolvidas.length} diferença(s) foram resolvidas desde a última rodada.`);
-  if (!atuais.size) delete memoria.avisos["lembrete"];
   delete memoria.avisos["erro"];
 } catch (e) {
   falhou = true;
