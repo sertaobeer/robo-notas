@@ -115,7 +115,16 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
       // 18/12: mesmo EAN mas tamanho/sabor/quantidade diferentes = um dos dois apps tem o código de outro produto.
       // Não compara status por esse par (avisa "conferir código de barras") e tenta achar o par pelo nome.
       if (eanSuspeito(a, analisarNome(f.nome))) eanSuspeitos.push({ ze: z, ifood: f, ean: e });
-      else { pares.push({ ze: z, ifood: f, grupo: [f], como: "EAN" }); continue; }
+      else {
+        // 18/12: o iFood costuma ter o MESMO produto cadastrado 2x (ex.: Campari 900ml com o EAN, desligado, e
+        // "Campari 998ml" ligado). Junta ao grupo os parecidos pelo nome: só é diferença se TODOS estiverem desligados.
+        const cand = new Set();
+        a.palavras.forEach((p) => (indice.get(p) || []).forEach((i) => cand.add(i)));
+        const extra = [...cand].map((i) => ({ i, s: nota(a, anIfood[i], peso) })).filter((x) => ifoodLista[x.i] !== f && (x.s >= LIMITE || (x.s > 0 && a.tamanho && anIfood[x.i].tamanho === a.tamanho && anIfood[x.i].palavras.every((p) => GENERICAS.has(p) || a.palavras.includes(p)))))
+          .sort((x, y) => y.s - x.s).slice(0, 3).map((x) => ifoodLista[x.i]);
+        pares.push({ ze: z, ifood: f, grupo: [f, ...extra], como: "EAN" });
+        continue;
+      }
     }
     const cand = new Set();
     a.palavras.forEach((p) => (indice.get(p) || []).forEach((i) => cand.add(i)));
