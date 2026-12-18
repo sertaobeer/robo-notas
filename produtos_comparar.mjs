@@ -185,7 +185,8 @@ export function divergencias(pares) {
 export function montarIfood(dados) {
   const t = (x) => (x?.quando ? Date.parse(x.quando) || 0 : 0);
   const todos = dados.todos?.itens || [];
-  if (todos.length && t(dados.todos) >= t(dados.ativos)) return todos.map((x) => ({ ...x }));
+  // 18/12: lista "Em venda" que parou no meio (completo=false) deixaria quase tudo "desligado" → não usa
+  if (todos.length && (t(dados.todos) >= t(dados.ativos) || dados.ativos?.completo === false)) return todos.map((x) => ({ ...x }));
   const ativos = dados.ativos?.itens || [];
   const ligados = new Set(ativos.map((x) => x.id));
   const mapa = new Map();

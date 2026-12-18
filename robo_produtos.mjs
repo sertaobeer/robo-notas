@@ -510,7 +510,11 @@ try {
   // a comparação não é confiável → não manda no CAIXA e avisa no destino de sempre.
   const ifoodLigados = ifood.filter((x) => x.ativo === true).length;
   const ligadosAntes = memoria.ifoodLigados || 0;
-  const leituraEstranha = ligadosAntes >= 50 && ifoodLigados < ligadosAntes * 0.6;
+  // 18/12: também é estranho quando quase tudo que está ligado no Zé aparece desligado no iFood (veio 168 de uma vez)
+  const zeLigPar = pares.filter((p) => p.ze.ativo === true).length;
+  const muitasDif = ligadoZe.length > Math.max(40, zeLigPar * 0.35);
+  const leituraEstranha = (ligadosAntes >= 50 && ifoodLigados < ligadosAntes * 0.6) || muitasDif;
+  if (muitasDif) console.log(`${ligadoZe.length} de ${zeLigPar} ligados no Zé aparecem desligados no iFood: leitura do iFood suspeita.`);
   if (!leituraEstranha) memoria.ifoodLigados = ifoodLigados;
   if (!naJanelaCaixa()) { memoria.caixaPendente = false; console.log(`Fora do horário do grupo CAIXA (${CAIXA_INI}–${CAIXA_FIM}, agora ${horaBr()}): não mando a lista.`); }
   else if (atuais.size && leituraEstranha) {
