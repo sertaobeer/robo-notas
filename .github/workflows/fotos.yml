@@ -148,6 +148,8 @@ jobs:
         env:
           MODO: auto
           GRAVAR: ${{ env.GRAVAR_ESCOLHIDO }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
           AVISAR_GRUPO: ${{ vars.AVISAR_GRUPO || 'nao' }}
           CIENCIA_AUTO: ${{ vars.CIENCIA_AUTO || 'sim' }}
           API_URL: ${{ secrets.API_URL }}
