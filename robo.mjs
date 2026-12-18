@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46i: associa produto pelo NOME quando o código de barras não existe no Linx · 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -741,7 +741,27 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       if (novo.cod && novo.cod !== it.prodCod) {
         mudou = true;
         res.avisos.push(`Associação corrigida sozinho: "${it.desc}" → ${novo.dsc} (pelo código de barras ${ean}).`);
-      } else res.avisos.push(`Não achei no Linx produto com o código de barras ${ean} ("${it.desc}"): cadastre ou associe à mão.`);
+      } else {
+        // v46i: o código de barras da nota não existe no Linx → procura pelo NOME na lista de produtos do Linx
+        // (planilha Posição de Estoque enviada no site) e digita o código do produto achado. Só associa se for 1 produto só,
+        // com o mesmo tamanho (ml/L) e todas as palavras do nome do Linx dentro do nome da nota.
+        const achadoNome = await acharProdutoPorNome(it.desc).catch((eN) => ({ erro: String(eN.message || eN) }));
+        let ok = false;
+        if (achadoNome && achadoNome.cod) {
+          await campo.click({ clickCount: 3 }).catch(() => {});
+          await campo.press("Control+A").catch(() => {});
+          await campo.pressSequentially(achadoNome.cod, { delay: 30 }).catch(() => {});
+          await campo.press("Tab").catch(() => {});
+          await esperar(2500);
+          await fecharAvisos(nav).catch(() => {});
+          const n2 = await fr.evaluate((k) => ({ cod: (document.getElementById("hidImpNFeProdCod_" + k) || {}).value || "", dsc: (document.getElementById("hidImpNFeProdDsc_" + k) || {}).value || "" }), it.k).catch(() => ({}));
+          if (n2.cod && n2.cod !== it.prodCod) {
+            ok = mudou = true;
+            res.avisos.push(`Associação feita sozinho PELO NOME: "${it.desc}" → ${n2.dsc} (código ${achadoNome.cod}). Confira no Linx.`);
+          }
+        }
+        if (!ok) res.avisos.push(`Não achei no Linx produto com o código de barras ${ean} ("${it.desc}")${achadoNome && achadoNome.motivo ? " nem pelo nome (" + achadoNome.motivo + ")" : ""}: cadastre ou associe à mão.`);
+      }
     }
     if (mudou) {
       // grava a associação nova no Linx (botão "Salvar Associação"), para valer nas próximas notas também
@@ -1749,6 +1769,47 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
   if (!vendas.length && linhas.some((l) => /^\t?(CR[ÉE]DITO|DELIVERY|DINHEIRO)\t/i.test(l))) throw new Error("o relatório veio resumido (Sintético), sem as vendas uma a uma");
   const doTurno = vendas.filter((x) => x.ve === dia);
   return { filtro: `Emissão entre ${ddmmaaaa(dia)} 06:00:00 e ${ddmmaaaa(amanhaISO)} 05:59:59`, vendas: doTurno.length ? doTurno : vendas.filter((x) => x.em === dia) };
+}
+// v46i: lista de produtos do Linx (código + nome) que o site guarda da planilha "Posição de Estoque"; acha 1 produto pelo nome da nota
+let _produtosLinx = null;
+function nomeChave(s) {
+  let t = String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  t = t.replace(/^\s*\d{4,}\s*-\s*/, " "); // "0001000130 - SCHWEPPES..." → tira o código do fornecedor
+  let vol = null;
+  const mv = t.match(/(\d+(?:[.,]\d+)?)\s*(ml|m|l|lt|litro|litros)\b/);
+  if (mv) { const n = parseFloat(mv[1].replace(",", ".")); vol = /^(l|lt|litro|litros)$/.test(mv[2]) && n < 20 ? Math.round(n * 1000) : Math.round(n); }
+  t = t.replace(/\(.*?\)/g, " ").replace(/(\d+(?:[.,]\d+)?)\s*(ml|m|l|lt|litro|litros)\b/g, " ").replace(/\bc\/\s*\d+\b/g, " ");
+  const fora = new Set(["lt", "lata", "latas", "cx", "caixa", "un", "und", "pet", "pct", "pack", "fardo", "fd", "gf", "garrafa", "long", "neck", "ln", "color", "c", "s", "g", "com", "sem", "de", "da", "do", "cerv", "cerveja", "refrig", "refrigerante", "ref", "des", "desc", "sleek", "pbr", "br", "ex", "one", "way"]);
+  const pal = new Set(t.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !fora.has(w) && !/^\d+$/.test(w)));
+  // "sem acucar"/"zero"/"diet" mudam o produto: entram como palavra
+  if (/\bsem\s+acucar\b/.test(t)) pal.add("semacucar");
+  return { vol, pal };
+}
+async function acharProdutoPorNome(descNota) {
+  const url = (env.SITE_URL || "").replace(/\/+$/, "");
+  if (!url || !env.ROBO_TOKEN) return { motivo: "sem SITE_URL/ROBO_TOKEN no passo do robô" };
+  if (!_produtosLinx) {
+    const r = await fetch(url + "/api/robo/linx-produtos", { headers: { "x-robo-token": env.ROBO_TOKEN } });
+    const j = await r.json().catch(() => ({}));
+    _produtosLinx = r.ok && Array.isArray(j.itens) ? j.itens : [];
+  }
+  if (!_produtosLinx.length) return { motivo: "o site não tem a lista de produtos do Linx: envie a planilha Posição de Estoque na tela Desligados com estoque" };
+  const a = nomeChave(descNota);
+  if (!a.vol || !a.pal.size) return { motivo: "nome da nota sem tamanho (ml/L)" };
+  const cands = [];
+  for (const [cod, nome] of _produtosLinx) {
+    if (!/^\d{4,14}$/.test(String(cod || ""))) continue;
+    const b = nomeChave(nome);
+    if (b.vol !== a.vol || !b.pal.size) continue;
+    // todas as palavras do Linx estão na nota, e o que SOBRA na nota é só "enfeite" (orig, tradicional...): "zero", "limão" etc. mudam o produto
+    const ENFEITE = new Set(["orig", "original", "trad", "tradicional", "pil", "classic", "classica"]);
+    const sobra = [...a.pal].filter((w) => !b.pal.has(w) && !ENFEITE.has(w));
+    if ([...b.pal].every((w) => a.pal.has(w)) && !sobra.length) cands.push({ cod: String(cod), nome, n: b.pal.size });
+  }
+  if (!cands.length) return { motivo: "nenhum produto parecido no Linx" };
+  cands.sort((x, y) => y.n - x.n);
+  if (cands.length > 1 && cands[0].n === cands[1].n) return { motivo: `mais de um parecido: ${cands.slice(0, 3).map((c) => c.nome).join(" / ")}` };
+  return cands[0];
 }
 async function enviarCaixaAoSite(dados) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
