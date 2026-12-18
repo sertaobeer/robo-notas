@@ -110,8 +110,9 @@ jobs:
           done
           exit 1
 
+      # repositório PÚBLICO: não guarda os prints (telas do Linx/Zé ficariam visíveis para qualquer um)
       - name: Guardar os prints do Linx e do Zé
-        if: always()
+        if: always() && github.event.repository.private
         uses: actions/upload-artifact@v4
         with:
           name: diagnostico-caixa
