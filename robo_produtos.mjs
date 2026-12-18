@@ -389,6 +389,40 @@ async function zeEntrar(page) {
 }
 
 
+// 18/12: confere na PÁGINA do Zé se o produto tem o botão de ligar. Sem botão (ou botão travado) = o produto não existe
+// para a loja no Zé (ex.: Lay's 30g/62g, Soda 350ml) → não é diferença. Só abre o navegador quando há produto a conferir,
+// e guarda a resposta por 7 dias (memoria.zeBotao) para não abrir toda rodada.
+async function zeConferirBotao(lista) {
+  const browser = await abrirNavegador();
+  const res = {};
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
+    const page = await ctx.newPage();
+    await zeEntrar(page);
+    const porPag = new Map();
+    for (const z of lista) { const p = z.pagina || 1; if (!porPag.has(p)) porPag.set(p, []); porPag.get(p).push(z); }
+    for (const [p, zs] of porPag) {
+      await abrirPaginaZe(page, p);
+      const info = await page.evaluate((ids) => {
+        const out = {};
+        const rows = [...document.querySelectorAll('[data-testid="inventory-table-row"]')];
+        for (const id of ids) {
+          const t = document.querySelector(`[data-testid="product-availability-toggle-${id}"]`);
+          if (!t) { out[id] = rows.length ? "sem botão" : "?"; continue; }
+          const els = [t, ...(t.shadowRoot ? t.shadowRoot.querySelectorAll("input,button,[role=switch]") : [])];
+          const travado = els.some((e) => e.disabled === true || e.getAttribute("disabled") !== null || e.getAttribute("aria-disabled") === "true");
+          const vis = t.getBoundingClientRect(); const escondido = vis.width === 0 || vis.height === 0 || getComputedStyle(t).visibility === "hidden" || getComputedStyle(t).display === "none";
+          out[id] = travado ? "botão travado" : escondido ? "sem botão" : "tem botão";
+        }
+        return out;
+      }, zs.map((z) => z.id));
+      Object.assign(res, info);
+    }
+    await ctx.close();
+  } finally { await browser.close().catch(() => {}); }
+  return res;
+}
+
 // ------------------------------------------------------------------ bebidas gelando
 async function siteJson(metodo, caminho, corpo) {
   const url = String(env.SITE_URL || "").replace(/\/+$/, "");
@@ -571,7 +605,21 @@ try {
   for (const z of ze) if (z.ativo === true) memoria.zeLigou[z.id] = new Date(hojeMs).toISOString().slice(0, 10);
   const historicoDias = (hojeMs - Date.parse(memoria.zeDesde)) / 864e5;
   const soIfood = historicoDias >= 7 ? ligadoIfood0.filter((p) => !memoria.zeLigou[p.ze.id]) : [];
-  const ligadoIfood = ligadoIfood0.filter((p) => !soIfood.includes(p));
+  let ligadoIfood = ligadoIfood0.filter((p) => !soIfood.includes(p));
+  memoria.zeBotao = memoria.zeBotao || {};
+  const hojeStr = new Date(hojeMs).toISOString().slice(0, 10);
+  for (const [k, v] of Object.entries(memoria.zeBotao)) if ((hojeMs - Date.parse(v.dia)) / 864e5 > 7) delete memoria.zeBotao[k];
+  const conferir = ligadoIfood.map((p) => p.ze).filter((z) => !memoria.zeBotao[z.id]);
+  if (conferir.length && conferir.length <= 30) {
+    try {
+      const r = await zeConferirBotao(conferir);
+      for (const [id, v] of Object.entries(r)) if (v !== "?") memoria.zeBotao[id] = { dia: hojeStr, v };
+      console.log(`Botão de ligar no Zé: ${conferir.map((z) => z.nome + " = " + (r[z.id] || "?")).join(" | ")}`);
+    } catch (eB) { console.log("Não consegui conferir o botão de ligar no Zé: " + String(eB.message).slice(0, 150)); }
+  }
+  const semBotao = ligadoIfood.filter((p) => memoria.zeBotao[p.ze.id] && memoria.zeBotao[p.ze.id].v !== "tem botão");
+  if (semBotao.length) console.log(`Sem botão de ligar no Zé (não existem no Zé, saem da lista): ${semBotao.map((p) => p.ze.nome).join(" | ")}`);
+  ligadoIfood = ligadoIfood.filter((p) => !semBotao.includes(p));
   console.log(`Histórico do Zé: ${Math.floor(historicoDias)} dia(s)` + (soIfood.length ? ` · vendidos só no iFood (nunca ligados no Zé): ${soIfood.map((p) => p.ze.nome).join(" | ")}` : historicoDias < 7 ? " (aprendendo; a partir de 7 dias tira da lista quem nunca liga no Zé)" : ""));
   // na mensagem (grupo CAIXA e site) só entram pares com certeza Alta/Média/Certa: par "Baixa" pode ser produto errado
   // (ex.: Sukita 2L × Sukita Tubaína) e o aviso nunca pararia. Os de certeza baixa ficam só na planilha.
