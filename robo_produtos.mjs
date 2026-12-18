@@ -72,8 +72,10 @@ async function enviarCaixa(texto) {
 }
 
 // mensagem dos produtos diferentes (a mesma vai para o grupo CAIXA e para o site, botão "Status dos produtos")
-function textoProdutos(ligadoZe, ligadoIfood, ms) {
+function textoProdutos(ligadoZe, ligadoIfood, ms, susp = []) {
   const n = ligadoZe.length + ligadoIfood.length;
+  const blocoSusp = susp.length ? `\n⚠️ *Conferir código de barras* (${susp.length}): o Zé e o iFood estão com o MESMO código, mas são produtos diferentes. Leia o código no pacote e corrija no app errado.\n${susp.map((x, i) => `${i + 1}. Zé: ${x.ze.nome} × iFood: ${x.ifood.nome} (código ${x.ean})`).join("\n")}\n` : "";
+  if (!n && susp.length) return `🍺 *Produtos Zé e iFood*\n${hora(new Date(ms).toISOString()).slice(0, 5)} · ${hora(new Date(ms).toISOString()).slice(-5)}\n${blocoSusp}`;
   const t = hora(new Date(ms).toISOString());
   const quando = `${t.slice(0, 5)} · ${t.slice(-5)}`;
   if (!n) return `✅ *Tudo igual no Zé e no iFood*\n${quando}\nTodos os produtos estão com o mesmo status nos dois apps.`;
@@ -82,7 +84,7 @@ function textoProdutos(ligadoZe, ligadoIfood, ms) {
   return `🍺 *Produtos diferentes no Zé e no iFood*\n${quando} · ${n} produto${n > 1 ? "s" : ""}\n` +
     bloco("🟢 *Ligado no Zé* · 🔴 *desligado no iFood*", ligadoZe) +
     bloco("🔴 *Desligado no Zé* · 🟢 *ligado no iFood*", ligadoIfood) +
-    `\n👉 Tem no estoque? Ligue nos dois. Acabou? Desligue nos dois.`;
+    `\n👉 Tem no estoque? Ligue nos dois. Acabou? Desligue nos dois.\n` + blocoSusp;
 }
 
 async function buscarIfood() {
@@ -476,7 +478,10 @@ try {
   console.log(`Zé: ${ze.length} produtos, ${ze.filter((x) => x.ativo).length} ligados${zeSemEstado ? `, ${zeSemEstado} sem estado lido` : ""}`);
 
   const vinculos = lerJson("produtos-vinculos.json", {});
-  const { pares, semPar, ignorados } = ligarProdutos(ze, ifood, vinculos);
+  const { pares, semPar, ignorados, eanSuspeitos = [] } = ligarProdutos(ze, ifood, vinculos);
+  // só avisa o EAN suspeito de produto LIGADO em algum dos dois apps (desligado nos dois não atrapalha a venda)
+  const susp = eanSuspeitos.filter((x) => x.ze.ativo === true || x.ifood.ativo === true);
+  if (susp.length) console.log(`EAN igual com produto diferente: ${susp.length} → ${susp.map((x) => x.ze.nome + " × " + x.ifood.nome).join(" | ")}`);
   await enviarZeStatus(ze, pares); // site: "Desligados com estoque" (se falhar, só registra)
   paresG = pares;
   if (ifoodVelho) throw new Error("lista do iFood desatualizada: " + ifoodVelho);
@@ -489,13 +494,14 @@ try {
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
 
   // relatórios (ficam no "Artifacts" da rodada, no GitHub)
-  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs) });
+  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs, susp) });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
   // aviso no grupo CAIXA: a cada rodada (30 em 30 min), a lista INTEIRA, só se houver diferença.
   // Chegando aqui as duas leituras são recentes: Zé lido agora e iFood com no máximo IFOOD_VELHO_MIN minutos.
   const chave = (p) => `${p.ze.id}|${p.ifood.id}|${p.ze.ativo ? 1 : 0}`;
   const atuais = new Map([...msgZe, ...msgIfood].map((p) => [chave(p), p]));
+  for (const x of susp) atuais.set(`ean|${x.ze.id}|${x.ifood.id}`, x);
   const resolvidas = Object.keys(memoria.abertas).filter((k) => !atuais.has(k));
   const abertas = {};
   for (const k of atuais.keys()) abertas[k] = memoria.abertas[k] || agoraMs;
@@ -511,7 +517,7 @@ try {
     console.log(`iFood com ${ifoodLigados} ligados (antes ${ligadosAntes}): leitura parece incompleta, não mando no CAIXA.`);
     if (podeAvisar("ifood-estranho")) { await enviarWhatsApp(`🍺 *Produtos Zé × iFood*\n⚠️ A leitura do iFood veio com só ${ifoodLigados} produtos ligados (antes eram ${ligadosAntes}). Não mandei a lista no grupo CAIXA para não avisar errado. Confira o computador da loja (iFood aberto e logado).`); marcouAviso("ifood-estranho"); }
   } else if (atuais.size) {
-    const texto = textoProdutos(msgZe, msgIfood, agoraMs) + `\nNovo aviso em 30 min, até ficar tudo igual.`;
+    const texto = textoProdutos(msgZe, msgIfood, agoraMs, susp) + `\nNovo aviso em 30 min, até ficar tudo igual.`;
     try { await enviarCaixa(texto); memoria.caixaPendente = true; delete memoria.avisos["caixa-erro"]; }
     catch (e) {
       console.error("ERRO no grupo CAIXA:", e.message);

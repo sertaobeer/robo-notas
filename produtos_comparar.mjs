@@ -99,7 +99,7 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
   const indice = new Map();
   anIfood.forEach((a, i) => a.palavras.forEach((p) => { if (!GENERICAS.has(p)) { if (!indice.has(p)) indice.set(p, []); indice.get(p).push(i); } }));
 
-  const pares = [], semPar = [], ignorados = [];
+  const pares = [], semPar = [], ignorados = [], eanSuspeitos = [];
   for (const z of zeLista) {
     if (ignorar.has(String(z.id)) || ignorar.has(String(z.nome))) { ignorados.push(z); continue; }
     const m = manual[String(z.id)] ?? manual[String(z.nome)];
@@ -109,8 +109,14 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
       if (lista.length) { pares.push({ ze: z, ifood: lista[0], grupo: lista, como: "vínculo manual" }); continue; }
     }
     const e = eanLimpo(z.ean);
-    if (e && porEan.has(e)) { const f = porEan.get(e); pares.push({ ze: z, ifood: f, grupo: [f], como: "EAN" }); continue; }
     const a = analisarNome(z.nome);
+    if (e && porEan.has(e)) {
+      const f = porEan.get(e);
+      // 18/12: mesmo EAN mas tamanho/sabor/quantidade diferentes = um dos dois apps tem o código de outro produto.
+      // Não compara status por esse par (avisa "conferir código de barras") e tenta achar o par pelo nome.
+      if (eanSuspeito(a, analisarNome(f.nome))) eanSuspeitos.push({ ze: z, ifood: f, ean: e });
+      else { pares.push({ ze: z, ifood: f, grupo: [f], como: "EAN" }); continue; }
+    }
     const cand = new Set();
     a.palavras.forEach((p) => (indice.get(p) || []).forEach((i) => cand.add(i)));
     const notas = [...cand].map((i) => ({ i, s: nota(a, anIfood[i], peso) })).filter((x) => x.s > 0).sort((x, y) => y.s - x.s);
@@ -120,8 +126,22 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
       pares.push({ ze: z, ifood: ifoodLista[melhor.i], grupo, como: "nome", nota: Math.round(melhor.s * 100) / 100 });
     } else semPar.push({ ze: z, palpite: melhor ? { nome: ifoodLista[melhor.i].nome, ean: ifoodLista[melhor.i].ean, nota: Math.round(melhor.s * 100) / 100 } : null });
   }
-  return { pares, semPar, ignorados };
+  return { pares, semPar, ignorados, eanSuspeitos };
 }
+// tamanho diferente (mais de 20%, ex.: 45g × 70g; 57g × 68g e 33g × 32g passam), quantidade diferente ou sabor/versão diferente
+export function eanSuspeito(a, b) {
+  const num = (t) => (t ? { v: parseInt(t, 10), u: t.replace(/\d+/g, "") } : null);
+  const ta = num(a.tamanho), tb = num(b.tamanho);
+  if (ta && tb && (ta.u !== tb.u || Math.abs(ta.v - tb.v) / Math.max(ta.v, tb.v) > 0.2)) return true;
+  if (a.qtd !== b.qtd) return true;
+  // sabor/uva: só quando CADA lado tem um que o outro não tem (ex.: Requeijão × Queijo Suíço, Cabernet × Merlot).
+  // O iFood costuma escrever mais ("sem açúcar", "seco"), então palavra a mais só de um lado não conta.
+  const A = new Set(a.palavras), B = new Set(b.palavras);
+  const so = (X, Y) => SABORES_EAN.some((p) => X.has(p) && !Y.has(p));
+  return so(A, B) && so(B, A);
+}
+const SABORES_EAN = ["requeijao", "queijo", "churrasco", "cebola", "morango", "limao", "laranja", "uva", "melancia", "maracuja", "abacaxi", "pessego", "manga", "baunilha", "chocolate", "leite", "black", "branco", "bacon", "pimenta", "menta", "hortela", "coco",
+  "cabernet", "merlot", "malbec", "carmenere", "chardonnay", "syrah", "shiraz", "tannat", "pinot", "moscatel", "blanc", "rose", "tinto"];
 
 // ligadoZe: ligado no Zé e nenhum do grupo ligado no iFood
 // ligadoIfood: produto ligado no iFood cujos pares no Zé estão TODOS desligados
