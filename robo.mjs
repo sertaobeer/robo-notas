@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1340,11 +1340,17 @@ async function lerCaixaLinx(nav, foto) {
     if (lista.length && !lista.some((x) => x.obs)) {
       const motivos = await frS.evaluate(() => {
         const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
-        for (const img of document.querySelectorAll('img[id^="img-det-"]')) {
-          const aberto = !/mais/i.test(img.getAttribute("src") || "");
-          if (aberto) continue;
-          try { img.click(); } catch (e) {}
+        // quem abre o detalhe: qualquer elemento cujo onclick/href chama fntMostraDetalhes (imagem "+", link, célula...)
+        const abridores = [...document.querySelectorAll("[onclick],[href]")].filter((e) => /fntMostraDetalhes/.test((e.getAttribute("onclick") || "") + (e.getAttribute("href") || "")));
+        let chamadas = 0, erroChamada = "";
+        for (const el of abridores) {
+          const cod = ((el.getAttribute("onclick") || "") + " " + (el.getAttribute("href") || "")).match(/fntMostraDetalhes\s*\(([^)]*)\)/);
+          if (!cod) continue;
+          const jaAberto = (() => { const id = "det_linha_" + cod[1].split(",").map((x) => x.trim().replace(/^['"]|['"]$/g, "")).join("_"); const r = document.getElementById(id); return r && r.style.display !== "none"; })();
+          if (jaAberto) continue;
+          try { (0, eval)("fntMostraDetalhes(" + cod[1] + ")"); chamadas++; } catch (e) { erroChamada = String(e).slice(0, 120); }
         }
+        const primeira = [...document.querySelectorAll("tr")].find((tr) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(tr.innerText || "") && tr.children.length >= 5);
         const res = [];
         for (const det of document.querySelectorAll('tr[id^="det_linha_"]')) {
           // linha da sangria = a linha anterior que tem data/hora
@@ -1358,9 +1364,48 @@ async function lerCaixaLinx(nav, foto) {
           const obs = io < 0 ? [] : linhas.filter((c) => c !== cab && c.length === cab.length && c[io]).map((c) => c[io]);
           res.push({ quando: iData >= 0 ? pc[iData] : "", doc: iData >= 0 ? pc[iData + 2] : "", obs: [...new Set(obs)].join(" · ") });
         }
-        return { imgs: document.querySelectorAll('img[id^="img-det-"]').length, res };
+        return { abridores: abridores.length, chamadas, erroChamada, linhaHtml: primeira ? primeira.outerHTML.replace(/\s+/g, " ").slice(0, 700) : "", res };
       }).catch((e) => ({ erro: String(e) }));
-      console.log("  sangrias (jeito direto):", JSON.stringify(motivos).slice(0, 600));
+      console.log("  sangrias (jeito direto):", JSON.stringify(motivos).slice(0, 1500));
+      // v46h: se não achou o comando escrito na página, clica com o MOUSE exatamente em cima do "+" (o menor elemento da 1ª célula de cada sangria)
+      if (motivos && !motivos.chamadas && !(motivos.res || []).some((m) => m.obs)) {
+        const nRows = await frS.evaluate(() => {
+          let n = 0;
+          for (const tr of document.querySelectorAll("tr")) {
+            const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
+            if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x)) || tr.children.length < 5) continue;
+            const td = tr.children[0];
+            const cands = [td, ...td.querySelectorAll("*")].map((e) => ({ e, r: e.getBoundingClientRect() })).filter((x) => x.r.width >= 4 && x.r.height >= 4);
+            cands.sort((a, b) => a.r.width * a.r.height - b.r.width * b.r.height);
+            if (cands[0]) { cands[0].e.setAttribute("data-rb-mais", String(n++)); }
+          }
+          return n;
+        }).catch(() => 0);
+        for (let k = 0; k < nRows; k++) {
+          const el = frS.locator(`[data-rb-mais="${k}"]`);
+          await el.scrollIntoViewIfNeeded().catch(() => {});
+          const box = await el.boundingBox().catch(() => null);
+          if (box) await nav.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {});
+          await esperar(2000);
+        }
+        const res2 = await frS.evaluate(() => {
+          const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
+          const out = [];
+          const trs = [...document.querySelectorAll("tr")];
+          let atual = null;
+          let io = -1;
+          for (const tr of trs) {
+            const c = [...tr.children].map((td) => N(td.innerText));
+            const iData = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
+            if (iData >= 0 && c.length >= iData + 5) { atual = { quando: c[iData], doc: c[iData + 2], obs: [] }; out.push(atual); io = -1; continue; }
+            if (c.length > 1 && c.some((x) => /^Observa/i.test(x))) { io = c.findIndex((x) => /^Observa/i.test(x)); continue; }
+            if (atual && io >= 0 && c.length > io && c[io] && !/^Observa/i.test(c[io])) atual.obs.push(c[io]);
+          }
+          return out.map((x) => ({ ...x, obs: [...new Set(x.obs)].join(" · ") }));
+        }).catch(() => []);
+        console.log(`  sangrias (clique do mouse no +, ${nRows} linha(s)):`, JSON.stringify(res2).slice(0, 800));
+        motivos.res = res2;
+      }
       for (const m of (motivos && motivos.res) || []) {
         const alvo = lista.find((x) => x.quando === m.quando && (!m.doc || x.doc === m.doc));
         if (alvo && m.obs) alvo.obs = m.obs;
