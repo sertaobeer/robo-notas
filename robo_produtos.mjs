@@ -255,8 +255,10 @@ async function zeDescobrirCampos(token) {
   // prováveis um a um (pedindo 1 produto só) e aproveita as sugestões do próprio Zé ("Did you mean ...?").
   const testar = async (campo) => {
     try {
-      await zeGql(`query($f: ProductInventoryFiltersInput! $p: PaginationInput!) { productInventory(filters: $f, pagination: $p) { items { productVariantId ${campo} } } }`, { f: {}, p: { page: 1, perPage: 1 } }, token);
-      return { ok: true };
+      // o Zé não dá erro para campo que não existe: devolve a lista VAZIA. Então só vale se vier produto.
+      const d = await zeGql(`query($f: ProductInventoryFiltersInput! $p: PaginationInput!) { productInventory(filters: $f, pagination: $p) { items { productVariantId ${campo} } } }`, { f: {}, p: { page: 1, perPage: 1 } }, token);
+      const it = d.productInventory && d.productInventory.items;
+      return { ok: Array.isArray(it) && it.length > 0 && Object.prototype.hasOwnProperty.call(it[0], campo) };
     } catch (e) {
       const m = String(e.message || "");
       const sug = [...m.matchAll(/"([A-Za-z_][A-Za-z0-9_]*)"/g)].map((x) => x[1]).filter((n) => n !== campo);
@@ -299,7 +301,7 @@ async function zeColetaApi() {
   if (!token) throw new Error("a API do Zé não aceitou o login");
   await zeDescobrirCampos(token);
   const extraQ = zeCamposExtra.map((c) => c.nome).join(" ");
-  const invQ = extraQ ? ZE_INV_Q.replace("isAvailable pricing", `isAvailable ${extraQ} pricing`) : ZE_INV_Q;
+  let invQ = extraQ ? ZE_INV_Q.replace("isAvailable pricing", `isAvailable ${extraQ} pricing`) : ZE_INV_Q;
   const vistos = new Map();
   let total = null;
   const POR = 50; // igual à página do estoque (com 200 o Zé devolveu lista vazia)
@@ -313,6 +315,10 @@ async function zeColetaApi() {
     }
     const itens = inv.items || [];
     if (total == null && inv.paginationInfo) total = inv.paginationInfo.total;
+    if (pagina === 1 && !itens.length && invQ !== ZE_INV_Q) {
+      console.log("Com os campos extras a API do Zé devolveu lista vazia: sigo só com os de sempre.");
+      zeCamposExtra = []; invQ = ZE_INV_Q; pagina = 0; continue;
+    }
     if (pagina === 1 && !itens.length) throw new Error("a API do Zé mandou a 1ª página vazia: " + JSON.stringify({ paginationInfo: inv.paginationInfo || null, unavailableService: inv.unavailableService || null }).slice(0, 200));
     const antes = vistos.size;
     for (const x of itens) {
