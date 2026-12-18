@@ -5,7 +5,14 @@
 // Não acessa nada: só recebe as listas e devolve o resultado.
 
 const semAcento = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
-export const eanLimpo = (e) => { const d = String(e || "").replace(/\D/g, "").replace(/^0+/, ""); return d.length >= 7 ? d : ""; };
+// 18/12: só vale EAN com dígito verificador certo (ex.: o vinho do Zé com 78044113000922, um "1" a mais, ligava com outro vinho)
+export const eanValido = (d) => {
+  if (!/^\d{8,14}$/.test(d)) return false;
+  let soma = 0;
+  for (let i = d.length - 2, p = 3; i >= 0; i--, p = p === 3 ? 1 : 3) soma += Number(d[i]) * p;
+  return (10 - (soma % 10)) % 10 === Number(d[d.length - 1]);
+};
+export const eanLimpo = (e) => { const d = String(e || "").replace(/\D/g, "").replace(/^0+/, ""); return d.length >= 7 && eanValido(d) ? d : ""; };
 
 const PARADAS = new Set("de da do das dos com e em para p c s sem o a un und unid unidade unidades descartavel".split(" "));
 const SINONIMOS = { lt: "lata", latas: "lata", ln: "longneck", long: "longneck", neck: "", gfa: "garrafa", gf: "garrafa", cerv: "cerveja", refri: "refrigerante", refrig: "refrigerante", pct: "pacote", pc: "pacote", cx: "caixa", fardo: "pacote", pack: "pacote", s: "", aguardente: "cachaca", rose: "rose", lays: "lays", lay: "lays" };
@@ -101,7 +108,7 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
 
   const pares = [], semPar = [], ignorados = [], eanSuspeitos = [];
   for (const z of zeLista) {
-    if (ignorar.has(String(z.id)) || ignorar.has(String(z.nome))) { ignorados.push(z); continue; }
+    if (ignorar.has(String(z.id)) || ignorar.has(String(z.nome)) || z.naoLiga) { ignorados.push(z); continue; }
     const m = manual[String(z.id)] ?? manual[String(z.nome)];
     if (m === null || m === "") { ignorados.push(z); continue; }
     if (m) {

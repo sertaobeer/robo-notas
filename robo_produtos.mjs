@@ -245,15 +245,54 @@ async function zeGql(query, variables, token) {
   if (j.errors && j.errors.length) throw new Error("a API do Zé recusou: " + j.errors.map((e) => e.message || "?").join("; ").slice(0, 200));
   return j.data || {};
 }
+// 18/12: produto que existe na lista do Zé mas NÃO dá para ligar (ex.: Lay's 30g/62g, Soda Antarctica 350ml).
+// O robô pergunta à API do Zé quais campos o produto tem e procura um que diga isso (ex.: canBeEnabled, isBlocked).
+const ZE_CAMPO_PODE = /^(can|is)?(be)?(enabl|activ|toggl|edit|chang|sell|allow|select)/i;   // false = não dá para ligar
+const ZE_CAMPO_TRAVA = /(block|lock|disabl|restrict|suspend|banned|forbid|readonly)/i;      // true = não dá para ligar
+let zeCamposExtra = [];
+async function zeDescobrirCampos(token) {
+  try {
+    const tipoNome = (t) => (t ? t.name || tipoNome(t.ofType) : null);
+    const q = (await zeGql(`{ __schema { queryType { fields { name type { name kind ofType { name kind ofType { name kind } } } } } } }`, {}, token)).__schema;
+    const f = (q?.queryType?.fields || []).find((x) => x.name === "productInventory");
+    const tInv = tipoNome(f && f.type);
+    const inv = (await zeGql(`query($n:String!){ __type(name:$n){ fields { name type { name kind ofType { name kind ofType { name kind } } } } } }`, { n: tInv }, token)).__type;
+    const fItems = (inv?.fields || []).find((x) => x.name === "items");
+    const tItem = tipoNome(fItems && fItems.type);
+    const it = (await zeGql(`query($n:String!){ __type(name:$n){ fields { name type { name kind ofType { name kind ofType { name kind } } } } } }`, { n: tItem }, token)).__type;
+    const escalar = (t) => t && (t.kind === "SCALAR" || t.kind === "ENUM" || ((t.kind === "NON_NULL") && escalar(t.ofType)));
+    const todos = (it?.fields || []).map((x) => ({ nome: x.name, tipo: tipoNome(x.type), escalar: escalar(x.type) }));
+    console.log(`Campos do produto na API do Zé (${tItem}): ${todos.map((x) => x.nome + ":" + x.tipo).join(", ")}`);
+    zeCamposExtra = todos.filter((x) => x.escalar && x.nome !== "isAvailable" && (x.tipo === "Boolean" || x.tipo === "String" || /Status|Type|State/i.test(x.tipo || "")) && !/^(name|externalCode|productVariantId|description|image|imageUrl|url|slug)$/i.test(x.nome)).map((x) => ({ nome: x.nome, tipo: x.tipo }));
+  } catch (e) { console.log("Não consegui ver os campos da API do Zé (" + String(e.message).slice(0, 120) + "): sigo sem eles."); zeCamposExtra = []; }
+}
+function zeNaoLiga(x) {
+  for (const c of zeCamposExtra) {
+    const v = x[c.nome];
+    if (c.tipo === "Boolean" && v === false && ZE_CAMPO_PODE.test(c.nome) && !ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=false";
+    if (c.tipo === "Boolean" && v === true && ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=true";
+    if (typeof v === "string" && /^(blocked|locked|disabled|restricted|suspended|unavailable_for_activation|not_allowed|inactive_catalog)$/i.test(v)) return `${c.nome}=${v}`;
+  }
+  return "";
+}
 async function zeColetaApi() {
   if (!env.ZE_USUARIO || !env.ZE_SENHA) throw new Error("faltam os segredos ZE_USUARIO/ZE_SENHA");
   const token = (await zeGql(ZE_LOGIN_Q, { username: env.ZE_USUARIO, password: env.ZE_SENHA })).login?.accessToken;
   if (!token) throw new Error("a API do Zé não aceitou o login");
+  await zeDescobrirCampos(token);
+  const extraQ = zeCamposExtra.map((c) => c.nome).join(" ");
+  const invQ = extraQ ? ZE_INV_Q.replace("isAvailable pricing", `isAvailable ${extraQ} pricing`) : ZE_INV_Q;
   const vistos = new Map();
   let total = null;
   const POR = 50; // igual à página do estoque (com 200 o Zé devolveu lista vazia)
   for (let pagina = 1; pagina <= 200; pagina++) {
-    const inv = (await zeGql(ZE_INV_Q, { filters: {}, pagination: { page: pagina, perPage: POR } }, token)).productInventory || {};
+    let inv;
+    try { inv = (await zeGql(invQ, { filters: {}, pagination: { page: pagina, perPage: POR } }, token)).productInventory || {}; }
+    catch (eQ) {
+      if (invQ === ZE_INV_Q) throw eQ;
+      console.log("A API do Zé recusou os campos extras: sigo só com os de sempre."); zeCamposExtra = [];
+      inv = (await zeGql(ZE_INV_Q, { filters: {}, pagination: { page: pagina, perPage: POR } }, token)).productInventory || {};
+    }
     const itens = inv.items || [];
     if (total == null && inv.paginationInfo) total = inv.paginationInfo.total;
     if (pagina === 1 && !itens.length) throw new Error("a API do Zé mandou a 1ª página vazia: " + JSON.stringify({ paginationInfo: inv.paginationInfo || null, unavailableService: inv.unavailableService || null }).slice(0, 200));
@@ -262,11 +301,25 @@ async function zeColetaApi() {
       const id = String(x.productVariantId || "");
       if (!id || vistos.has(id)) continue;
       const preco = x.pricing && x.pricing.consumerPrice != null ? `R$ ${Number(x.pricing.consumerPrice).toFixed(2).replace(".", ",")}` : "";
-      vistos.set(id, { id, nome: String(x.name || ""), ativo: x.isAvailable === true ? true : x.isAvailable === false ? false : null, texto: `${x.name || ""} ${preco}`.trim(), ean: /^\d{8,14}$/.test(String(x.externalCode || "")) ? String(x.externalCode) : "", pagina });
+      const naoLiga = zeNaoLiga(x);
+      const extra = {}; for (const c of zeCamposExtra) extra[c.nome] = x[c.nome];
+      vistos.set(id, { id, nome: String(x.name || ""), ativo: x.isAvailable === true ? true : x.isAvailable === false ? false : null, texto: `${x.name || ""} ${preco}`.trim(), ean: /^\d{8,14}$/.test(String(x.externalCode || "")) ? String(x.externalCode) : "", pagina, ...(naoLiga ? { naoLiga } : {}), ...(zeCamposExtra.length ? { extra } : {}) });
     }
     if (!itens.length || vistos.size === antes || (total && vistos.size >= total)) break;
   }
   const lista = [...vistos.values()];
+  if (zeCamposExtra.length) {
+    // resumo dos campos extras: quantos produtos com cada valor, e o valor nos exemplos que não dá para ligar
+    for (const c of zeCamposExtra) {
+      const cont = {}; for (const z of lista) { const v = JSON.stringify(z.extra ? z.extra[c.nome] : null); cont[v] = (cont[v] || 0) + 1; }
+      console.log(`  campo ${c.nome}: ${Object.entries(cont).slice(0, 6).map(([v, n]) => v + "×" + n).join(" · ")}`);
+    }
+    for (const z of lista.filter((z) => /^(106287|106279|8855|8854|12739)$/.test(z.id))) console.log(`  exemplo ${z.id} ${z.nome}: ${JSON.stringify(z.extra)}`);
+    const nl = lista.filter((z) => z.naoLiga);
+    console.log(`Produtos do Zé que NÃO dá para ligar (pela API): ${nl.length}${nl.length ? " – ex.: " + nl.slice(0, 5).map((z) => z.nome + " (" + z.naoLiga + ")").join(" | ") : ""}`);
+    // trava: se o campo escolhido marcar quase tudo, ele não quer dizer isso → não usa
+    if (nl.length > lista.length * 0.6) { console.log("  (marcou produtos demais: não uso esse campo)"); for (const z of nl) delete z.naoLiga; }
+  }
   if (lista.length < 100) throw new Error(`a API do Zé mandou só ${lista.length} produtos`);
   if (total && lista.length < total * 0.95) throw new Error(`a API do Zé mandou só ${lista.length} de ${total} produtos`);
   console.log(`Zé pela API: ${lista.length} produtos${total ? ` (o Zé diz ${total})` : ""}`);
@@ -485,7 +538,17 @@ try {
   await enviarZeStatus(ze, pares); // site: "Desligados com estoque" (se falhar, só registra)
   paresG = pares;
   if (ifoodVelho) throw new Error("lista do iFood desatualizada: " + ifoodVelho);
-  const { ligadoZe, ligadoIfood } = divergencias(pares);
+  const { ligadoZe, ligadoIfood: ligadoIfood0 } = divergencias(pares);
+  // 18/12: produto que NUNCA foi ligado no Zé (nos últimos 7 dias de rodadas) e está ligado no iFood = vendido só no iFood
+  // (ex.: Lay's 30g/62g, Soda 350ml que nem dá para ligar no Zé). Não é erro: sai da lista. O robô aprende sozinho.
+  const hojeMs = Date.now();
+  memoria.zeLigou = memoria.zeLigou || {};
+  memoria.zeDesde = memoria.zeDesde || new Date(hojeMs).toISOString();
+  for (const z of ze) if (z.ativo === true) memoria.zeLigou[z.id] = new Date(hojeMs).toISOString().slice(0, 10);
+  const historicoDias = (hojeMs - Date.parse(memoria.zeDesde)) / 864e5;
+  const soIfood = historicoDias >= 7 ? ligadoIfood0.filter((p) => !memoria.zeLigou[p.ze.id]) : [];
+  const ligadoIfood = ligadoIfood0.filter((p) => !soIfood.includes(p));
+  console.log(`Histórico do Zé: ${Math.floor(historicoDias)} dia(s)` + (soIfood.length ? ` · vendidos só no iFood (nunca ligados no Zé): ${soIfood.map((p) => p.ze.nome).join(" | ")}` : historicoDias < 7 ? " (aprendendo; a partir de 7 dias tira da lista quem nunca liga no Zé)" : ""));
   // na mensagem (grupo CAIXA e site) só entram pares com certeza Alta/Média/Certa: par "Baixa" pode ser produto errado
   // (ex.: Sukita 2L × Sukita Tubaína) e o aviso nunca pararia. Os de certeza baixa ficam só na planilha.
   const confiavel = (p) => certeza(p) !== "Baixa";
