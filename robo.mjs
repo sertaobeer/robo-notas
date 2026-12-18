@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46g: insiste em abrir o + das sangrias e guarda a tela · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1283,43 +1283,6 @@ async function lerCaixaLinx(nav, foto) {
       await esperar(CAIXA_RAPIDO ? 300 : 500);
     }
     await esperar(total ? (CAIXA_RAPIDO ? 1500 : 2000) : 0);
-    // v46f: confere se os detalhes abriram (aparece "Observações"). Se não, clica de novo de outros jeitos:
-    // na própria célula do "+", com o mouse no meio dela, e por último em qualquer imagem/link da 1ª coluna.
-    const abertos = async () => frS.evaluate(() => [...document.querySelectorAll("td,th")].filter((e) => /^Observa[çc][õo]es$/i.test((e.innerText || "").trim())).length).catch(() => 0);
-    let nAbertos = await abertos();
-    console.log(`  sangrias: detalhes abertos depois do 1º clique: ${nAbertos} de ${total}`);
-    if (total && nAbertos < total) {
-      const celulas = await frS.evaluate(() => {
-        let n = 0;
-        for (const tr of document.querySelectorAll("tr")) {
-          const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
-          if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x))) continue;
-          const td = tr.children[0];
-          if (!td) continue;
-          // detalhe já aberto logo abaixo? então não clica (senão fecha)
-          const prox = tr.nextElementSibling;
-          if (prox && /Observa[çc][õo]es/i.test(prox.innerText || "")) continue;
-          td.setAttribute("data-rb-td", String(n++));
-        }
-        return n;
-      }).catch(() => 0);
-      for (let k = 0; k < celulas; k++) {
-        const td = frS.locator(`[data-rb-td="${k}"]`);
-        const box = await td.boundingBox().catch(() => null);
-        if (box) await nav.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {});
-        else await td.click({ timeout: 3000, force: true }).catch(() => {});
-        await esperar(1200);
-        if ((await abertos()) > nAbertos) { nAbertos = await abertos(); continue; }
-        const filhos = td.locator("img,input,a,span,div");
-        const nf = await filhos.count().catch(() => 0);
-        for (let j = 0; j < nf; j++) {
-          await filhos.nth(j).click({ timeout: 2000, force: true }).catch(() => {});
-          await esperar(1200);
-          if ((await abertos()) > nAbertos) { nAbertos = await abertos(); break; }
-        }
-      }
-      console.log(`  sangrias: detalhes abertos depois do 2º jeito: ${nAbertos} de ${total}`);
-    }
     // v46f: o clique no "+" recarrega a grade (postback). Se ler no meio da recarga vem VAZIO e as sangrias sumiam.
     // Agora: tenta ler de novo até 20 s e, se mesmo assim vier menos linhas, fica com a 1ª leitura (sem o motivo, mas com a sangria).
     const lista1 = lista;
@@ -1370,6 +1333,39 @@ async function lerCaixaLinx(nav, foto) {
     else {
       lista = lista1;
       out.avisos.push(`Sangrias: li ${lista1.length} mas não consegui ler o motivo (a grade do Linx recarregou).`);
+    }
+    // v46g: jeito direto do Linx. Cada sangria tem a imagem "+" (img id="img-det-...") que chama fntMostraDetalhes(...):
+    // ela busca os detalhes na hora (pedido síncrono) e põe uma linha tr id="det_linha_..." logo abaixo da sangria,
+    // com Forma de pagamento | Operador | Observações | Valor. Aqui: abre todas, lê a coluna Observações e liga à sangria de cima.
+    if (lista.length && !lista.some((x) => x.obs)) {
+      const motivos = await frS.evaluate(() => {
+        const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
+        for (const img of document.querySelectorAll('img[id^="img-det-"]')) {
+          const aberto = !/mais/i.test(img.getAttribute("src") || "");
+          if (aberto) continue;
+          try { img.click(); } catch (e) {}
+        }
+        const res = [];
+        for (const det of document.querySelectorAll('tr[id^="det_linha_"]')) {
+          // linha da sangria = a linha anterior que tem data/hora
+          let p = det.previousElementSibling;
+          while (p && !/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(p.innerText || "")) p = p.previousElementSibling;
+          const pc = p ? [...p.children].map((td) => N(td.innerText)) : [];
+          const iData = pc.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(x));
+          const linhas = [...det.querySelectorAll("tr")].map((tr) => [...tr.children].map((td) => N(td.innerText)));
+          const cab = linhas.find((c) => c.some((x) => /^Observa/i.test(x)));
+          const io = cab ? cab.findIndex((x) => /^Observa/i.test(x)) : -1;
+          const obs = io < 0 ? [] : linhas.filter((c) => c !== cab && c.length === cab.length && c[io]).map((c) => c[io]);
+          res.push({ quando: iData >= 0 ? pc[iData] : "", doc: iData >= 0 ? pc[iData + 2] : "", obs: [...new Set(obs)].join(" · ") });
+        }
+        return { imgs: document.querySelectorAll('img[id^="img-det-"]').length, res };
+      }).catch((e) => ({ erro: String(e) }));
+      console.log("  sangrias (jeito direto):", JSON.stringify(motivos).slice(0, 600));
+      for (const m of (motivos && motivos.res) || []) {
+        const alvo = lista.find((x) => x.quando === m.quando && (!m.doc || x.doc === m.doc));
+        if (alvo && m.obs) alvo.obs = m.obs;
+      }
+      if (lista.some((x) => x.obs)) out.avisos = out.avisos.filter((a) => !/não consegui ler o motivo/.test(a));
     }
     console.log(`  sangrias/suprimentos lidos: ${lista.length} · com motivo: ${lista.filter((x) => x.obs).length}`);
     await foto("C3. Sangrias/Suprimentos", JSON.stringify(lista).slice(0, 3000));
