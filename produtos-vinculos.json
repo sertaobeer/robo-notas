@@ -2,9 +2,15 @@
   "_como_usar": "Só preencha se o robô ligar errado ou não achar o par. Em 'vinculos', a chave é o id do produto no Zé (coluna 'id Zé' do relatório) e o valor é o EAN do produto no iFood. Em 'ignorar', ponha ids do Zé que não existem no iFood ou que não dá para ligar no Zé (o robô não compara esses). Exemplo: \"vinculos\": { \"123456\": \"7896045505876\" }",
   "vinculos": {},
   "ignorar": [
+    "106287",
+    "106279",
+    "8855",
     "12739"
   ],
   "_ignorar_nomes": {
+    "106287": "Batata Frita Lisa Clássica Lay's Pacote 30g (não vende no Zé)",
+    "106279": "Batata Frita Lisa Clássica Lay's Pacote 62g (não vende no Zé)",
+    "8855": "Soda Antarctica 350ml (não vende no Zé)",
     "12739": "Vinho Tinto Carménère Casas del Toqui 750ml (não existe no iFood)"
   }
 }
