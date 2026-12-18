@@ -251,27 +251,45 @@ const ZE_CAMPO_PODE = /^(can|is)?(be)?(enabl|activ|toggl|edit|chang|sell|allow|s
 const ZE_CAMPO_TRAVA = /(block|lock|disabl|restrict|suspend|banned|forbid|readonly)/i;      // true = não dá para ligar
 let zeCamposExtra = [];
 async function zeDescobrirCampos(token) {
-  try {
-    const tipoNome = (t) => (t ? t.name || tipoNome(t.ofType) : null);
-    const q = (await zeGql(`{ __schema { queryType { fields { name type { name kind ofType { name kind ofType { name kind } } } } } } }`, {}, token)).__schema;
-    const f = (q?.queryType?.fields || []).find((x) => x.name === "productInventory");
-    const tInv = tipoNome(f && f.type);
-    const inv = (await zeGql(`query($n:String!){ __type(name:$n){ fields { name type { name kind ofType { name kind ofType { name kind } } } } } }`, { n: tInv }, token)).__type;
-    const fItems = (inv?.fields || []).find((x) => x.name === "items");
-    const tItem = tipoNome(fItems && fItems.type);
-    const it = (await zeGql(`query($n:String!){ __type(name:$n){ fields { name type { name kind ofType { name kind ofType { name kind } } } } } }`, { n: tItem }, token)).__type;
-    const escalar = (t) => t && (t.kind === "SCALAR" || t.kind === "ENUM" || ((t.kind === "NON_NULL") && escalar(t.ofType)));
-    const todos = (it?.fields || []).map((x) => ({ nome: x.name, tipo: tipoNome(x.type), escalar: escalar(x.type) }));
-    console.log(`Campos do produto na API do Zé (${tItem}): ${todos.map((x) => x.nome + ":" + x.tipo).join(", ")}`);
-    zeCamposExtra = todos.filter((x) => x.escalar && x.nome !== "isAvailable" && (x.tipo === "Boolean" || x.tipo === "String" || /Status|Type|State/i.test(x.tipo || "")) && !/^(name|externalCode|productVariantId|description|image|imageUrl|url|slug)$/i.test(x.nome)).map((x) => ({ nome: x.nome, tipo: x.tipo }));
-  } catch (e) { console.log("Não consegui ver os campos da API do Zé (" + String(e.message).slice(0, 120) + "): sigo sem eles."); zeCamposExtra = []; }
+  // a API do Zé não responde à pergunta "quais campos existem" (introspecção desligada). Então o robô testa nomes
+  // prováveis um a um (pedindo 1 produto só) e aproveita as sugestões do próprio Zé ("Did you mean ...?").
+  const testar = async (campo) => {
+    try {
+      await zeGql(`query($f: ProductInventoryFiltersInput! $p: PaginationInput!) { productInventory(filters: $f, pagination: $p) { items { productVariantId ${campo} } } }`, { f: {}, p: { page: 1, perPage: 1 } }, token);
+      return { ok: true };
+    } catch (e) {
+      const m = String(e.message || "");
+      const sug = [...m.matchAll(/"([A-Za-z_][A-Za-z0-9_]*)"/g)].map((x) => x[1]).filter((n) => n !== campo);
+      return { ok: false, sug, msg: m };
+    }
+  };
+  const cands = ["isActive", "active", "enabled", "isEnabled", "status", "productStatus", "availabilityStatus", "inventoryStatus", "canBeEnabled", "canEnable", "canBeActivated",
+    "canActivate", "canToggle", "isToggleable", "toggleable", "isEditable", "editable", "canEdit", "isBlocked", "blocked", "isLocked", "locked", "disabled", "isDisabled",
+    "blockedReason", "unavailableReason", "reason", "isSellable", "sellable", "isListed", "listed", "type", "productType", "origin", "source", "isMarketplace", "marketplace",
+    "channel", "assortment", "isAssortment", "inAssortment", "isPortfolio", "portfolio", "stock", "hasStock", "quantity", "isRestricted", "restricted", "allowed", "isAllowed"];
+  const achados = new Set(), vistos = new Set();
+  let i = 0, tipoErro = "";
+  while (i < cands.length && vistos.size < 80) {
+    const c = cands[i++];
+    if (vistos.has(c)) continue;
+    vistos.add(c);
+    const t = await testar(c);
+    if (t.ok) achados.add(c);
+    else {
+      if (!tipoErro) { const mt = /on type "([^"]+)"/.exec(t.msg || ""); if (mt) tipoErro = mt[1]; }
+      for (const s of t.sug || []) if (!vistos.has(s) && s !== tipoErro && !cands.includes(s)) cands.push(s);
+    }
+  }
+  // campo que é objeto (ex.: status { ... }) dá erro "must have a selection": não serve aqui
+  zeCamposExtra = [...achados].filter((n) => !/^(name|externalCode|productVariantId|isAvailable|pricing)$/.test(n)).map((nome) => ({ nome }));
+  console.log(`Campos do produto na API do Zé (${tipoErro || "tipo ?"}): testei ${vistos.size} nomes, existem: ${zeCamposExtra.map((c) => c.nome).join(", ") || "nenhum"}`);
 }
 function zeNaoLiga(x) {
   for (const c of zeCamposExtra) {
     const v = x[c.nome];
-    if (c.tipo === "Boolean" && v === false && ZE_CAMPO_PODE.test(c.nome) && !ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=false";
-    if (c.tipo === "Boolean" && v === true && ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=true";
-    if (typeof v === "string" && /^(blocked|locked|disabled|restricted|suspended|unavailable_for_activation|not_allowed|inactive_catalog)$/i.test(v)) return `${c.nome}=${v}`;
+    if (v === false && ZE_CAMPO_PODE.test(c.nome) && !ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=false";
+    if (v === true && ZE_CAMPO_TRAVA.test(c.nome)) return c.nome + "=true";
+    if (typeof v === "string" && /^(blocked|locked|disabled|restricted|suspended|not_allowed|unavailable_for_activation)$/i.test(v)) return `${c.nome}=${v}`;
   }
   return "";
 }
