@@ -125,13 +125,20 @@ export function ligarProdutos(zeLista, ifoodLista, vinculos = {}, opc = {}) {
 
 // ligadoZe: ligado no Zé e nenhum do grupo ligado no iFood
 // ligadoIfood: produto ligado no iFood cujos pares no Zé estão TODOS desligados
+export function ifoodCentavo(f) {
+  const v = parseFloat(String((f && f.preco) || "").replace(/[^\d.,]/g, "").replace(/\.(?=\d{3}(\D|$))/g, "").replace(",", "."));
+  return Number.isFinite(v) && v > 0 && v <= 0.01;
+}
 export function divergencias(pares) {
   const ligadoZe = [], ligadoIfood = [];
   const zePorIfood = new Map();
   for (const p of pares) for (const f of p.grupo || [p.ifood]) { if (!zePorIfood.has(f.id)) zePorIfood.set(f.id, { f, ps: [] }); zePorIfood.get(f.id).ps.push(p); }
   for (const p of pares) {
     const g = p.grupo || [p.ifood];
-    if (p.ze.ativo === true && g.every((f) => f.ativo === false)) ligadoZe.push(p);
+    // iFood por R$ 0,01 = "Item bloqueado" pelo próprio iFood: fica desligado lá de propósito, não é erro (Tálisson 18/12).
+    // Só conta como erro se houver no iFood um par com preço normal e todos desligados.
+    const reais = g.filter((f) => !ifoodCentavo(f));
+    if (p.ze.ativo === true && reais.length && reais.every((f) => f.ativo === false)) ligadoZe.push(p);
   }
   for (const { f, ps } of zePorIfood.values()) {
     if (f.ativo !== true) continue;
