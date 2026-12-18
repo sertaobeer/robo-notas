@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1283,8 +1283,12 @@ async function lerCaixaLinx(nav, foto) {
       await esperar(CAIXA_RAPIDO ? 300 : 500);
     }
     await esperar(total ? (CAIXA_RAPIDO ? 1500 : 2000) : 0);
-    // agora lê as Observações de cada sangria dos detalhes expandidos
-    lista = await frS.evaluate((antes) => {
+    // v46f: o clique no "+" recarrega a grade (postback). Se ler no meio da recarga vem VAZIO e as sangrias sumiam.
+    // Agora: tenta ler de novo até 20 s e, se mesmo assim vier menos linhas, fica com a 1ª leitura (sem o motivo, mas com a sangria).
+    const lista1 = lista;
+    let lista2 = [];
+    for (let tent = 0; tent < 20; tent++) {
+    lista2 = await frS.evaluate((antes) => {
       const out = [];
       const secao = (el) => {
         for (let e = el; e; e = e.parentElement) {
@@ -1321,7 +1325,16 @@ async function lerCaixaLinx(nav, foto) {
         }
       }
       return out;
-    }).catch(() => lista);
+    }).catch(() => []);
+      if (lista2.length >= lista1.length && (!lista1.length || lista2.some((x) => x.obs) || tent >= 6)) break;
+      await esperar(1000);
+    }
+    if (lista2.length >= lista1.length) lista = lista2;
+    else {
+      lista = lista1;
+      out.avisos.push(`Sangrias: li ${lista1.length} mas não consegui ler o motivo (a grade do Linx recarregou).`);
+    }
+    console.log(`  sangrias/suprimentos lidos: ${lista.length} · com motivo: ${lista.filter((x) => x.obs).length}`);
     await foto("C3. Sangrias/Suprimentos", JSON.stringify(lista).slice(0, 3000));
     await nav.salvarPaginas("caixa-sangrias").catch(() => {});
     // o turno do dia D vai das 06:00 de D até as 05:59 de D+1 (mesmo corte do site)
@@ -2097,7 +2110,7 @@ export async function lerManifestacao() {
     // resultado de cada nota desta rodada, para o fotos.py contar ao site ("Lançar nota fiscal") o que aconteceu
     // auto.json: resultado de cada nota + as que o robô conferiu que JÁ estavam lançadas (o fotos.py guarda essas
     // na memória dados/ja_lancadas.json e elas não voltam mais para a fila nem para a conferência)
-    if (auto) { try { fs.writeFileSync("auto.json", JSON.stringify([...(auto.resultados || []).map((x) => ({ nota: x.nota, chave: x.chave || "", etapa: x.etapa, gravada: !!x.gravada, travas: x.travas || [], erro: x.erro || "" })), ...(auto.conferidasLista || []).map((x) => ({ nota: x.numero, chave: x.chave || "", etapa: "já lançada", gravada: false, travas: [], erro: "" }))])); } catch (eA) { console.error("auto.json:", eA.message); } }
+    if (auto) { try { fs.writeFileSync("auto.json", JSON.stringify([...(auto.resultados || []).map((x) => ({ nota: x.nota, chave: x.chave || "", etapa: x.etapa, gravada: !!x.gravada, travas: x.travas || [], erro: x.erro || "", chegou: x.chegou || "", fornecedor: x.fornecedor || "", itens: x.gravada ? (x.itens || []).map((i) => ({ n: i.k, nome: String(i.prodDsc || i.desc || "").slice(0, 160), nota: String(i.desc || "").slice(0, 160), ean: /^\d{8,14}$/.test(String(i.codigo || "")) ? String(i.codigo) : "", qtd: [i.qtd, i.unidNome].filter(Boolean).join(" ") })) : [] })), ...(auto.conferidasLista || []).map((x) => ({ nota: x.numero, chave: x.chave || "", etapa: "já lançada", gravada: false, travas: [], erro: "" }))])); } catch (eA) { console.error("auto.json:", eA.message); } }
     if ((env.MODO || "").trim() === "lancar") {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;

@@ -1,4 +1,4 @@
-# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 14)
+# Robô de notas · Etapa 1: leitura das fotos de nota (DANFE) no grupo da equipe.  (versão 15)
 #
 # Roda no GitHub Actions (arquivo .github/workflows/fotos.yml).
 # Modos (variável MODO):
@@ -536,6 +536,8 @@ def _ler_fotos(vistas):
             fotos += 1
             mid = str(m.get("idMessage") or "")
             memo = LIDAS.get(mid) if mid and not nome_arq.endswith(".xml") else None
+            if memo is not None and not memo.get("outra") and not memo.get("c") and memo.get("v", 0) < 15:
+                memo = None  # v15: foto de nota sem chave lida por versão antiga – lê de novo uma vez
             if memo is not None:
                 # foto já lida numa rodada anterior: usa o resultado guardado (não baixa nem lê de novo)
                 chaves += memo.get("c", [])
@@ -576,7 +578,7 @@ def _ler_fotos(vistas):
                                 LIDAS[mid] = {"outra": 1, "info": info_img}
                             continue
                 if mid and not eh_xml:
-                    LIDAS[mid] = {"c": list(dict.fromkeys(chaves)), "n": sorted(nums_ocr)}
+                    LIDAS[mid] = {"c": list(dict.fromkeys(chaves)), "n": sorted(nums_ocr), "v": 15}
               except Exception as e:
                 erros.append(f"{quando:%d/%m %H:%M} {quem}: {e}")
               if not chaves:
@@ -591,10 +593,14 @@ def _ler_fotos(vistas):
             info["quem"], info["dt"], info["quando"] = quem, quando, f"{quando:%d/%m %H:%M}"
             info["no_linx"] = vistas.get(c)
             notas[c] = info
-    sobram = [c for c in candidatas if not any(abs(c[0] - u) <= 7200 for u in lidas_ts)]
+    # v15: antes, foto sem chave a menos de 2 h de outra lida era descartada calada ("deve ser a 2ª foto da mesma nota").
+    # Quando chegam várias notas juntas, isso jogava fora as outras notas. Agora todas vão para o resgate pelo número
+    # lido na foto (Manifestação / NF-e importar do Linx); só não viram alarme de "ilegível" as que estão perto de outra lida.
+    perto = lambda c: any(abs(c[0] - u) <= 7200 for u in lidas_ts)
+    sobram = [c for c in candidatas if not perto(c)]
     ilegiveis = [c[1] for c in sobram]
     sem_codigo = len(ilegiveis)
-    ler_fotos.sem_chave = [{"quando": c[1], "numeros": c[2], "dt": c[3], "quem": c[4]} for c in sobram]
+    ler_fotos.sem_chave = [{"quando": c[1], "numeros": c[2], "dt": c[3], "quem": c[4], "perto": perto(c)} for c in candidatas]
     print(f"Fotos/arquivos: {fotos} · com chave: {len(lidas_ts)} · outras fotos (não são nota): {outras} · "
           f"nota sem chave perto de outra lida: {len(candidatas) - len(ilegiveis)} · nota ilegível: {sem_codigo}")
     ler_fotos.ilegiveis = ilegiveis
@@ -741,9 +747,111 @@ def ler_fotos_site(notas, gravar_status=True):
     return mapa
 
 
+# ---------------------------------------------------------------- bebidas gelando (v15)
+# Quando o robô GRAVA uma nota no Linx (auto.json), manda os itens ao site. O site avisa no grupo CAIXA
+# quais bebidas geladas ativar no Zé/iFood 8 h depois da chegada (hora da foto) e agenda o "ligar sozinho".
+# Itens: do XML (xml_grupo/<chave>.xml) quando houver; senão, os itens que o robô leu na tela do Linx.
+# Memória: dados/gelar_enviadas.json (cada nota vai uma vez só).
+ARQ_GELAR = os.path.join("dados", "gelar_enviadas.json")
+
+
+def _qtd(v):
+    try:
+        return ("%g" % float(v)) if v else ""
+    except ValueError:
+        return str(v)
+
+
+def gelar_itens_xml(caminho):
+    import xml.etree.ElementTree as ET
+    raiz = ET.parse(caminho).getroot()
+    ns = lambda t: "{http://www.portalfiscal.inf.br/nfe}" + t
+    emit = raiz.find(".//" + ns("emit"))
+    forn = ""
+    if emit is not None:
+        forn = (emit.findtext(ns("xFant")) or emit.findtext(ns("xNome")) or "").strip()
+    itens = []
+    for det in raiz.iter(ns("det")):
+        prod = det.find(ns("prod"))
+        if prod is None:
+            continue
+        ean = ""
+        for campo in ("cEANTrib", "cEAN"):  # unidade primeiro (é o que o iFood costuma ter)
+            v = (prod.findtext(ns(campo)) or "").strip()
+            if v.isdigit() and len(v) >= 8:
+                ean = v
+                break
+        itens.append({"n": int(det.get("nItem") or len(itens) + 1), "nome": (prod.findtext(ns("xProd")) or "").strip()[:160],
+                      "ean": ean, "qtd": (_qtd(prod.findtext(ns("qCom"))) + " " + (prod.findtext(ns("uCom")) or "")).strip()})
+    return forn, itens
+
+
+def _chegou_iso(s):
+    # "16/12/2026 20:16" -> "2026-12-16T20:16:00"
+    m = re.match(r"(\d{2})/(\d{2})/(\d{4})(?:\s+(\d{2}):(\d{2}))?", str(s or ""))
+    if not m:
+        return ""
+    return f"{m.group(3)}-{m.group(2)}-{m.group(1)}T{m.group(4) or '12'}:{m.group(5) or '00'}:00"
+
+
+def gelar_enviar():
+    if not SITE or not ROBO_TOKEN or not os.path.exists("auto.json"):
+        return
+    try:
+        with open("auto.json", encoding="utf-8") as f:
+            res = json.load(f) or []
+    except (OSError, ValueError):
+        return
+    try:
+        with open(ARQ_GELAR, encoding="utf-8") as f:
+            enviadas = json.load(f) or {}
+    except (OSError, ValueError):
+        enviadas = {}
+    notas = []
+    for x in res:
+        ch = str(x.get("chave") or "")
+        if not x.get("gravada") or len(ch) != 44 or ch in enviadas or ch[20:22] == "65":
+            continue
+        forn, itens = str(x.get("fornecedor") or ""), []
+        arq = os.path.join("xml_grupo", ch + ".xml")
+        if os.path.exists(arq):
+            try:
+                forn_x, itens = gelar_itens_xml(arq)
+                forn = forn_x or forn
+            except Exception as e:  # XML quebrado: usa os itens da tela do Linx
+                print("Bebidas gelando: não li o XML", ch, e)
+        if not itens:
+            itens = [{"n": i.get("n"), "nome": i.get("nome") or i.get("nota") or "", "ean": i.get("ean") or "", "qtd": i.get("qtd") or ""}
+                     for i in (x.get("itens") or []) if (i.get("nome") or i.get("nota"))]
+        if itens:
+            notas.append({"chave": ch, "fornecedor": forn, "quando": _chegou_iso(x.get("chegou")), "itens": itens})
+    if not notas:
+        print("Bebidas gelando: nenhuma nota gravada nesta rodada.")
+        return
+    try:
+        r = site("POST", "/api/robo/gelar/chegadas", {"notas": notas[:30]}) or {}
+        hoje = datetime.now(FUSO).strftime("%Y-%m-%d")
+        for n in notas[:30]:
+            enviadas[n["chave"]] = hoje
+        corte = (datetime.now(FUSO) - timedelta(days=60)).strftime("%Y-%m-%d")
+        enviadas = {c: d for c, d in enviadas.items() if d >= corte}
+        os.makedirs("dados", exist_ok=True)
+        with open(ARQ_GELAR, "w", encoding="utf-8") as f:
+            json.dump(enviadas, f)
+        for n in r.get("notas") or []:
+            print(f"Bebidas gelando: nota {n.get('chave', '')[25:34]} – {n.get('itens')} itens" + (" (velha, não agendei)" if n.get("velha") else f", liga às {str(n.get('ligaEm', ''))[11:16]}"))
+        print("Aviso no grupo CAIXA:", r.get("caixa"))
+    except Exception as e:
+        print("Bebidas gelando: o site não aceitou (já tem a versão 2026.12.17h?):", e)
+
+
 def modo_retorno():
     """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá
     (e avisa que a rodada acabou: se chegou foto nova no meio, o site chama a próxima rodada na hora)."""
+    try:
+        gelar_enviar()
+    except Exception as e:
+        print("Bebidas gelando falhou (sigo):", e)
     mapa = []
     if os.path.exists("site_notas.json"):
         with open("site_notas.json", encoding="utf-8") as f:
@@ -958,7 +1066,8 @@ def modo_status(so_fila=False):
         if nums & lanc_nums:
             resgatadas += 1
             continue
-        ainda_ilegiveis.append(sc["quando"])
+        if not sc.get("perto"):
+            ainda_ilegiveis.append(sc["quando"])
     por_texto = 0
     for sc in getattr(ler_fotos, "textos_chegada", []):
         nums = set(sc["numeros"])
@@ -1086,6 +1195,22 @@ def modo_status(so_fila=False):
                                  "recebidas": getattr(ler_fotos, "recebidas_img", None), "enviadas": getattr(ler_fotos, "enviadas_img", None),
                                  "email": email_info, "ilegiveis": getattr(ler_fotos, "ilegiveis", [])[-10:]}},
                       f, ensure_ascii=False, indent=1)
+        # v15: diz no log o que aconteceu com CADA nota lida nas fotos (para achar por que uma nota não entrou na fila)
+        for n in sorted(notas.values(), key=lambda x: x["dt"]):
+            if n["dt"] < hoje - timedelta(days=4):
+                continue
+            l = lancada(n) if n.get("valida") else None
+            if not n.get("valida"):
+                motivo = "chave inválida/não é NF-e"
+            elif l:
+                motivo = "já lançada (" + ("memória do robô" if l.get("memoria") else f"Linx: {l.get('remetente', '')} entrada {l.get('entrada', '')}") + ")"
+            elif na_fila_linx(n) or item(n)["xml"]:
+                motivo = "NA FILA"
+            elif n["chave"] in manifesto:
+                motivo = "a verificar (na Manifestação, fora da NF-e importar)"
+            else:
+                motivo = "esperando aparecer no Linx"
+            print(f"  nota {n['numero']} {_nome_curto(n['fornecedor'])} · foto {n['quando']} ({n['quem']}) → {motivo}")
         print(f"A verificar (na Manifestação, fora da fila do Linx): {len(verificar)}")
         print(f"Fila de lançamento: {len(fila)} nota(s) · chegaram mas ainda não estão no Linx: {len(esperando)}")
         for x in fila:
