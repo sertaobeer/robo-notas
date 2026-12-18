@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46g: insiste em abrir o + das sangrias e guarda a tela · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -132,7 +132,7 @@ class Navegador {
   }
   async salvarPaginas(nome) {
     // v46e: no modo caixa só guarda as páginas quando deu erro (ou no login), para ganhar tempo
-    if (CAIXA_RAPIDO && !/erro|login/i.test(String(nome))) return [];
+    if (CAIXA_RAPIDO && !/erro|login|sangria/i.test(String(nome))) return []; // v46f: a tela das sangrias sempre fica guardada
     fs.mkdirSync(`${PASTA}/paginas`, { recursive: true });
     const lista = [];
     let i = 0;
@@ -1283,6 +1283,43 @@ async function lerCaixaLinx(nav, foto) {
       await esperar(CAIXA_RAPIDO ? 300 : 500);
     }
     await esperar(total ? (CAIXA_RAPIDO ? 1500 : 2000) : 0);
+    // v46f: confere se os detalhes abriram (aparece "Observações"). Se não, clica de novo de outros jeitos:
+    // na própria célula do "+", com o mouse no meio dela, e por último em qualquer imagem/link da 1ª coluna.
+    const abertos = async () => frS.evaluate(() => [...document.querySelectorAll("td,th")].filter((e) => /^Observa[çc][õo]es$/i.test((e.innerText || "").trim())).length).catch(() => 0);
+    let nAbertos = await abertos();
+    console.log(`  sangrias: detalhes abertos depois do 1º clique: ${nAbertos} de ${total}`);
+    if (total && nAbertos < total) {
+      const celulas = await frS.evaluate(() => {
+        let n = 0;
+        for (const tr of document.querySelectorAll("tr")) {
+          const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
+          if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x))) continue;
+          const td = tr.children[0];
+          if (!td) continue;
+          // detalhe já aberto logo abaixo? então não clica (senão fecha)
+          const prox = tr.nextElementSibling;
+          if (prox && /Observa[çc][õo]es/i.test(prox.innerText || "")) continue;
+          td.setAttribute("data-rb-td", String(n++));
+        }
+        return n;
+      }).catch(() => 0);
+      for (let k = 0; k < celulas; k++) {
+        const td = frS.locator(`[data-rb-td="${k}"]`);
+        const box = await td.boundingBox().catch(() => null);
+        if (box) await nav.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {});
+        else await td.click({ timeout: 3000, force: true }).catch(() => {});
+        await esperar(1200);
+        if ((await abertos()) > nAbertos) { nAbertos = await abertos(); continue; }
+        const filhos = td.locator("img,input,a,span,div");
+        const nf = await filhos.count().catch(() => 0);
+        for (let j = 0; j < nf; j++) {
+          await filhos.nth(j).click({ timeout: 2000, force: true }).catch(() => {});
+          await esperar(1200);
+          if ((await abertos()) > nAbertos) { nAbertos = await abertos(); break; }
+        }
+      }
+      console.log(`  sangrias: detalhes abertos depois do 2º jeito: ${nAbertos} de ${total}`);
+    }
     // v46f: o clique no "+" recarrega a grade (postback). Se ler no meio da recarga vem VAZIO e as sangrias sumiam.
     // Agora: tenta ler de novo até 20 s e, se mesmo assim vier menos linhas, fica com a 1ª leitura (sem o motivo, mas com a sangria).
     const lista1 = lista;
