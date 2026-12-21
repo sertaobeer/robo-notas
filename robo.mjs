@@ -1424,7 +1424,9 @@ async function lerCaixaLinx(nav, foto) {
 
   // 2b) v44: Relatórios → Vendas → Relatório Vendas Dinâmico: cada item vendido com origem (Local / Zé Delivery) e hora.
   // Agrupando por hora + origem dá cada venda do Linx; o site cruza venda a venda com os pedidos do Zé e diz o motivo da diferença.
-  try {
+  // v46l: o Vendas Dinâmico nunca abriu na loja e gastava ~2,5 min. O relatório Formas de Pagamento (abaixo) já traz venda a venda.
+  // Para voltar a tentar: variável VENDAS_DINAMICO=sim.
+  if (process.env.VENDAS_DINAMICO === "sim") try {
     out.vendas = await lerVendasDinamico(nav, foto, dia, amanhaISO);
     if (!out.vendas.length) out.avisos.push("O Relatório Vendas Dinâmico não trouxe vendas.");
   } catch (e) {
