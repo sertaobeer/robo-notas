@@ -2,8 +2,8 @@ name: Robô do caixa - Linx e Zé para o site
 
 on:
   schedule:
-    # todo dia às 06:45 de Brasília: lê no Linx o turno do dia anterior e manda para o site da conferência
-    - cron: "45 9 * * *"
+    # todo dia às 06:00 de Brasília: lê no Linx o turno do dia anterior, SÓ se ninguém já puxou pelo site (o robô pergunta ao site)
+    - cron: "0 9 * * *"
   workflow_dispatch:
     inputs:
       dia:
