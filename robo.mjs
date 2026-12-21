@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46i: associa produto pelo NOME quando o código de barras não existe no Linx · 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 46k: motivo da sangria lendo o quadro certo do Linx, um clique por vez · 46i: associa produto pelo NOME quando o código de barras não existe no Linx · 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -742,7 +742,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
         mudou = true;
         res.avisos.push(`Associação corrigida sozinho: "${it.desc}" → ${novo.dsc} (pelo código de barras ${ean}).`);
       } else {
-        // v46i: o código de barras da nota não existe no Linx → procura pelo NOME na lista de produtos do Linx
+        // v46j: o código de barras da nota não existe no Linx → procura pelo NOME na lista de produtos do Linx
         // (planilha Posição de Estoque enviada no site) e digita o código do produto achado. Só associa se for 1 produto só,
         // com o mesmo tamanho (ml/L) e todas as palavras do nome do Linx dentro do nome da nota.
         const achadoNome = await acharProdutoPorNome(it.desc).catch((eN) => ({ erro: String(eN.message || eN) }));
@@ -1195,6 +1195,24 @@ async function lerCaixaLinx(nav, foto) {
   const linha = sint && sint.dados ? sint.dados.find((r) => r[0] === diaBR) : null;
   if (!linha) {
     out.avisos.push(`O Linx não mostrou movimento do turno de ${diaBR} (caixa não fechado ou sem vendas).`);
+    // v46k: o caixa do dia não existe no Linx. Olha os dias vizinhos (ontem a amanhã) para o site avisar que o Linx juntou 2 dias.
+    out.semTurno = true;
+    try {
+      const ontem = new Date(Date.UTC(+dia.slice(0, 4), +dia.slice(5, 7) - 1, +dia.slice(8, 10) - 1)).toISOString().slice(0, 10);
+      await preencherDepoisDe(frM, "Data Inicial", ddmmaaaa(ontem));
+      await preencherDepoisDe(frM, "Data Final", ddmmaaaa(amanhaISO));
+      await clicarOK(frM);
+      let viz = null;
+      for (let i = 0; i < 20; i++) {
+        await esperar(1000);
+        viz = await lerGrade(frM, ["Dia", "Suprimento", "Recebido", "Sangria"], (r) => /^\d{2}\/\d{2}\/\d{4}$/.test(r[0]));
+        if (viz && viz.dados && viz.dados.length) break;
+      }
+      out.turnosLinx = viz && viz.dados ? viz.dados.map((r) => r[0].slice(0, 5)) : [];
+      console.log("  caixas do Linx entre ontem e amanhã:", out.turnosLinx.join(", ") || "nenhum");
+    } catch (e) {
+      console.log("  não consegui ver os caixas vizinhos: " + String(e.message || e).slice(0, 120));
+    }
   } else {
     const cab = sint.cab;
     const pares = cab.map((c, i) => [c, brNum(linha[i])]);
@@ -1280,157 +1298,101 @@ async function lerCaixaLinx(nav, foto) {
       }).catch(() => []);
       if (lista.length) break;
     }
-    // v46: expande TODOS os detalhes de cada sangria para ler as Observações (motivo)
-    // o "+" fica na 1ª coluna de cada linha de sangria: marca esse elemento e clica de verdade
-    const nMarcados = await frS.evaluate(() => {
-      let n = 0;
+    // v46k: o clique no "+" faz o Linx RECARREGAR a grade (às vezes noutro quadro da página). Antes o robô clicava todos
+    // e depois lia o quadro antigo, que já estava vazio: via 7 sangrias e 0 motivos. Agora: (1) acha sempre o quadro que
+    // TEM as sangrias, (2) primeiro tenta abrir os detalhes sem clicar (fntMostraDetalhes), (3) se não der, clica UM "+"
+    // por vez com o mouse, espera, acha o quadro de novo e lê o motivo daquela sangria.
+    const RX_DT = /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/;
+    const acharFrSang = async () => {
+      let melhor = null, nMelhor = 0;
+      for (const fr of nav.page.frames()) {
+        const n = await fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(tr.innerText || "") && tr.children.length >= 5 && !tr.querySelector("tr")).length).catch(() => 0);
+        if (n > nMelhor) { nMelhor = n; melhor = fr; }
+      }
+      return { fr: melhor, n: nMelhor };
+    };
+    // lê os detalhes abertos (linhas tr id="det_linha_..." ou qualquer linha com cabeçalho "Observações" abaixo da sangria)
+    const lerDetalhes = (fr) => fr.evaluate(() => {
+      const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
+      const RX = /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/;
+      const res = [];
+      let atual = null, io = -1;
       for (const tr of document.querySelectorAll("tr")) {
-        const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
-        if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x))) continue;
-        const td = tr.children[0];
-        if (!td) continue;
-        const alvo = td.querySelector("img,a,span,button,input,i") || td;
-        alvo.setAttribute("data-rb-exp", "1");
-        n++;
+        if (tr.querySelector("tr")) continue; // só linhas "folha"
+        const c = [...tr.children].map((td) => N(td.innerText));
+        const iData = c.findIndex((x) => RX.test(x));
+        if (iData >= 0 && c.length >= iData + 5) { atual = { quando: c[iData], doc: c[iData + 2], obs: [] }; res.push(atual); io = -1; continue; }
+        const j = c.findIndex((x) => /^Observa/i.test(x));
+        if (j >= 0) { io = j; continue; }
+        if (atual && io >= 0 && c.length > io && c[io] && !/^Observa/i.test(c[io])) atual.obs.push(c[io]);
       }
-      return n;
-    }).catch(() => 0);
-    console.log(`  sangrias: ${nMarcados} linha(s) com "+" para expandir`);
-    const alvos = frS.locator("[data-rb-exp]");
-    const total = await alvos.count().catch(() => 0);
-    for (let k = 0; k < total; k++) {
-      await alvos.nth(k).click({ timeout: 3000 }).catch(() => {});
-      await esperar(CAIXA_RAPIDO ? 300 : 500);
-    }
-    await esperar(total ? (CAIXA_RAPIDO ? 1500 : 2000) : 0);
-    // v46f: o clique no "+" recarrega a grade (postback). Se ler no meio da recarga vem VAZIO e as sangrias sumiam.
-    // Agora: tenta ler de novo até 20 s e, se mesmo assim vier menos linhas, fica com a 1ª leitura (sem o motivo, mas com a sangria).
-    const lista1 = lista;
-    let lista2 = [];
-    for (let tent = 0; tent < 20; tent++) {
-    lista2 = await frS.evaluate((antes) => {
-      const out = [];
-      const secao = (el) => {
-        for (let e = el; e; e = e.parentElement) {
-          for (let p = e.previousElementSibling; p; p = p.previousElementSibling) {
-            const t = (p.innerText || "").trim();
-            if (/^Sangrias\b/i.test(t)) return "sangria";
-            if (/^Suprimentos\b/i.test(t)) return "suprimento";
-          }
-        }
-        return "";
-      };
-      // v46: busca "Observações" em qualquer linha de cabeçalho da grade inteira
-      // e depois associa a observação à sangria mais recente (pela ordem do DOM)
-      const trs = [...document.querySelectorAll("tr")];
-      let hdObs = -1;
-      for (const tr of trs) {
-        const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
-        const iData = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
-        if (iData >= 0 && c.length >= iData + 5) {
-          out.push({ tipo: secao(tr), quando: c[iData], operador: c[iData + 1], doc: c[iData + 2], maquina: c[iData + 3], valorTxt: c[iData + 4], obs: "" });
-          hdObs = -1;
-          continue;
-        }
-        // procura cabeçalho com "Observações"
-        const io = c.findIndex((x) => /Observa[çc][õo]es/i.test(x));
-        if (io >= 0) { hdObs = io; continue; }
-        // linha de detalhe: pega a coluna Observações
-        const ult = out[out.length - 1];
-        if (ult && hdObs >= 0 && c[hdObs] && !/^(Forma de pagamento|Observa)/i.test(c[0] || "")) {
-          const obsTexto = c[hdObs].trim();
-          if (obsTexto && !(ult.obs || "").includes(obsTexto)) {
-            ult.obs = ult.obs ? ult.obs + " · " + obsTexto : obsTexto;
-          }
-        }
-      }
-      return out;
+      return res.map((x) => ({ ...x, obs: [...new Set(x.obs)].join(" · ") }));
     }).catch(() => []);
-      if (lista2.length >= lista1.length && (!lista1.length || lista2.some((x) => x.obs) || tent >= 6)) break;
-      await esperar(1000);
-    }
-    if (lista2.length >= lista1.length) lista = lista2;
-    else {
-      lista = lista1;
-      out.avisos.push(`Sangrias: li ${lista1.length} mas não consegui ler o motivo (a grade do Linx recarregou).`);
-    }
-    // v46g: jeito direto do Linx. Cada sangria tem a imagem "+" (img id="img-det-...") que chama fntMostraDetalhes(...):
-    // ela busca os detalhes na hora (pedido síncrono) e põe uma linha tr id="det_linha_..." logo abaixo da sangria,
-    // com Forma de pagamento | Operador | Observações | Valor. Aqui: abre todas, lê a coluna Observações e liga à sangria de cima.
-    if (lista.length && !lista.some((x) => x.obs)) {
-      const motivos = await frS.evaluate(() => {
-        const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
-        // quem abre o detalhe: qualquer elemento cujo onclick/href chama fntMostraDetalhes (imagem "+", link, célula...)
-        const abridores = [...document.querySelectorAll("[onclick],[href]")].filter((e) => /fntMostraDetalhes/.test((e.getAttribute("onclick") || "") + (e.getAttribute("href") || "")));
-        let chamadas = 0, erroChamada = "";
-        for (const el of abridores) {
-          const cod = ((el.getAttribute("onclick") || "") + " " + (el.getAttribute("href") || "")).match(/fntMostraDetalhes\s*\(([^)]*)\)/);
-          if (!cod) continue;
-          const jaAberto = (() => { const id = "det_linha_" + cod[1].split(",").map((x) => x.trim().replace(/^['"]|['"]$/g, "")).join("_"); const r = document.getElementById(id); return r && r.style.display !== "none"; })();
-          if (jaAberto) continue;
-          try { (0, eval)("fntMostraDetalhes(" + cod[1] + ")"); chamadas++; } catch (e) { erroChamada = String(e).slice(0, 120); }
+    const juntar = (res) => {
+      for (const m of res || []) {
+        const alvo = lista.find((x) => x.quando === m.quando && (!m.doc || x.doc === m.doc));
+        if (alvo && m.obs && !alvo.obs) alvo.obs = m.obs;
+      }
+    };
+    if (lista.length) {
+      // (1) e (2): jeito direto, sem clique
+      let q = await acharFrSang();
+      console.log(`  sangrias: ${lista.length} lida(s); quadros na página: ${nav.page.frames().length}; quadro com as sangrias tem ${q.n} linha(s)`);
+      if (q.fr) {
+        const dir = await q.fr.evaluate(() => {
+          const abr = [...document.querySelectorAll("[onclick],[href]")].filter((e) => /fntMostraDetalhes/.test((e.getAttribute("onclick") || "") + (e.getAttribute("href") || "")));
+          let chamadas = 0, erro = "";
+          for (const el of abr) {
+            const cod = ((el.getAttribute("onclick") || "") + " " + (el.getAttribute("href") || "")).match(/fntMostraDetalhes\s*\(([^)]*)\)/);
+            if (!cod) continue;
+            try { (0, eval)("fntMostraDetalhes(" + cod[1] + ")"); chamadas++; } catch (e) { erro = String(e).slice(0, 120); }
+          }
+          const tr = [...document.querySelectorAll("tr")].find((t) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(t.innerText || "") && t.children.length >= 5 && !t.querySelector("tr"));
+          return { abridores: abr.length, chamadas, erro, linhaHtml: tr ? tr.outerHTML.replace(/\s+/g, " ").slice(0, 900) : "" };
+        }).catch((e) => ({ erro: String(e).slice(0, 150) }));
+        console.log("  sangrias (jeito direto):", JSON.stringify(dir).slice(0, 1200));
+        if (dir && dir.chamadas) {
+          await esperar(2500);
+          q = await acharFrSang();
+          if (q.fr) juntar(await lerDetalhes(q.fr));
         }
-        const primeira = [...document.querySelectorAll("tr")].find((tr) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(tr.innerText || "") && tr.children.length >= 5);
-        const res = [];
-        for (const det of document.querySelectorAll('tr[id^="det_linha_"]')) {
-          // linha da sangria = a linha anterior que tem data/hora
-          let p = det.previousElementSibling;
-          while (p && !/\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(p.innerText || "")) p = p.previousElementSibling;
-          const pc = p ? [...p.children].map((td) => N(td.innerText)) : [];
-          const iData = pc.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(x));
-          const linhas = [...det.querySelectorAll("tr")].map((tr) => [...tr.children].map((td) => N(td.innerText)));
-          const cab = linhas.find((c) => c.some((x) => /^Observa/i.test(x)));
-          const io = cab ? cab.findIndex((x) => /^Observa/i.test(x)) : -1;
-          const obs = io < 0 ? [] : linhas.filter((c) => c !== cab && c.length === cab.length && c[io]).map((c) => c[io]);
-          res.push({ quando: iData >= 0 ? pc[iData] : "", doc: iData >= 0 ? pc[iData + 2] : "", obs: [...new Set(obs)].join(" · ") });
-        }
-        return { abridores: abridores.length, chamadas, erroChamada, linhaHtml: primeira ? primeira.outerHTML.replace(/\s+/g, " ").slice(0, 700) : "", res };
-      }).catch((e) => ({ erro: String(e) }));
-      console.log("  sangrias (jeito direto):", JSON.stringify(motivos).slice(0, 1500));
-      // v46h: se não achou o comando escrito na página, clica com o MOUSE exatamente em cima do "+" (o menor elemento da 1ª célula de cada sangria)
-      if (motivos && !motivos.chamadas && !(motivos.res || []).some((m) => m.obs)) {
-        const nRows = await frS.evaluate(() => {
-          let n = 0;
-          for (const tr of document.querySelectorAll("tr")) {
-            const c = [...tr.children].map((td) => (td.innerText || "").replace(/\s+/g, " ").trim());
-            if (!c.some((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x)) || tr.children.length < 5) continue;
+      }
+      // (3) um clique de mouse por sangria, achando o quadro de novo a cada vez
+      if (!lista.some((x) => x.obs)) {
+        for (let k = 0; k < lista.length && k < 15; k++) {
+          q = await acharFrSang();
+          if (!q.fr) { await esperar(1500); continue; }
+          const ok = await q.fr.evaluate((k) => {
+            const trs = [...document.querySelectorAll("tr")].filter((tr) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(tr.innerText || "") && tr.children.length >= 5 && !tr.querySelector("tr"));
+            const tr = trs[k];
+            if (!tr) return false;
+            for (const x of document.querySelectorAll("[data-rb-mais]")) x.removeAttribute("data-rb-mais");
             const td = tr.children[0];
             const cands = [td, ...td.querySelectorAll("*")].map((e) => ({ e, r: e.getBoundingClientRect() })).filter((x) => x.r.width >= 4 && x.r.height >= 4);
             cands.sort((a, b) => a.r.width * a.r.height - b.r.width * b.r.height);
-            if (cands[0]) { cands[0].e.setAttribute("data-rb-mais", String(n++)); }
-          }
-          return n;
-        }).catch(() => 0);
-        for (let k = 0; k < nRows; k++) {
-          const el = frS.locator(`[data-rb-mais="${k}"]`);
+            if (!cands[0]) return false;
+            cands[0].e.setAttribute("data-rb-mais", "1");
+            return true;
+          }, k).catch(() => false);
+          if (!ok) continue;
+          const el = q.fr.locator('[data-rb-mais="1"]').first();
           await el.scrollIntoViewIfNeeded().catch(() => {});
           const box = await el.boundingBox().catch(() => null);
           if (box) await nav.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {});
-          await esperar(2000);
-        }
-        const res2 = await frS.evaluate(() => {
-          const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
-          const out = [];
-          const trs = [...document.querySelectorAll("tr")];
-          let atual = null;
-          let io = -1;
-          for (const tr of trs) {
-            const c = [...tr.children].map((td) => N(td.innerText));
-            const iData = c.findIndex((x) => /^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}(:\d{2})?$/.test(x));
-            if (iData >= 0 && c.length >= iData + 5) { atual = { quando: c[iData], doc: c[iData + 2], obs: [] }; out.push(atual); io = -1; continue; }
-            if (c.length > 1 && c.some((x) => /^Observa/i.test(x))) { io = c.findIndex((x) => /^Observa/i.test(x)); continue; }
-            if (atual && io >= 0 && c.length > io && c[io] && !/^Observa/i.test(c[io])) atual.obs.push(c[io]);
+          else await el.click({ timeout: 3000 }).catch(() => {});
+          // espera a grade voltar (até 15 s) e lê
+          for (let w = 0; w < 15; w++) {
+            await esperar(1000);
+            const q2 = await acharFrSang();
+            if (q2.fr && q2.n >= lista.length) { juntar(await lerDetalhes(q2.fr)); break; }
           }
-          return out.map((x) => ({ ...x, obs: [...new Set(x.obs)].join(" · ") }));
-        }).catch(() => []);
-        console.log(`  sangrias (clique do mouse no +, ${nRows} linha(s)):`, JSON.stringify(res2).slice(0, 800));
-        motivos.res = res2;
+        }
+        console.log(`  sangrias (um clique por vez): com motivo ${lista.filter((x) => x.obs).length} de ${lista.length}`);
       }
-      for (const m of (motivos && motivos.res) || []) {
-        const alvo = lista.find((x) => x.quando === m.quando && (!m.doc || x.doc === m.doc));
-        if (alvo && m.obs) alvo.obs = m.obs;
+      if (!lista.some((x) => x.obs)) {
+        out.avisos.push(`Sangrias: li ${lista.length} mas não consegui ler o motivo.`);
+        await nav.salvarPaginas("caixa-sangrias-sem-motivo").catch(() => {});
       }
-      if (lista.some((x) => x.obs)) out.avisos = out.avisos.filter((a) => !/não consegui ler o motivo/.test(a));
     }
     console.log(`  sangrias/suprimentos lidos: ${lista.length} · com motivo: ${lista.filter((x) => x.obs).length}`);
     await foto("C3. Sangrias/Suprimentos", JSON.stringify(lista).slice(0, 3000));
@@ -1770,8 +1732,75 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
   const doTurno = vendas.filter((x) => x.ve === dia);
   return { filtro: `Emissão entre ${ddmmaaaa(dia)} 06:00:00 e ${ddmmaaaa(amanhaISO)} 05:59:59`, vendas: doTurno.length ? doTurno : vendas.filter((x) => x.em === dia) };
 }
-// v46i: lista de produtos do Linx (código + nome) que o site guarda da planilha "Posição de Estoque"; acha 1 produto pelo nome da nota
+// v46j: lista de produtos do Linx (código + nome) que o site guarda da planilha "Posição de Estoque"; acha 1 produto pelo nome da nota
 let _produtosLinx = null;
+// v46j: lista de produtos (código + nome) para associar pelo NOME. Vem do site (planilha enviada) ou, se o site
+// não tiver, o robô abre sozinho Relatórios → Estoque → Posição (Sintético) no Linx e lê a tabela.
+const ARQ_PROD_LINX = "dados/produtos_linx.json";
+function lerProdutosTabela() {
+  const out = new Map();
+  const N = (x) => String(x || "").replace(/\s+/g, " ").trim();
+  for (const tr of document.querySelectorAll("tr")) {
+    const cs = [...tr.children].map((c) => N(c.innerText || c.textContent));
+    if (cs.length < 2 || cs.length > 40) continue;
+    for (let i = 0; i < cs.length; i++) {
+      const m = /^(\d{4,14})\s*-\s*(.{3,})$/.exec(cs[i]);
+      if (m && /[A-Za-z]{2}/.test(m[2])) { if (!out.has(m[1])) out.set(m[1], m[2]); break; }
+      if (/^\d{4,14}$/.test(cs[i]) && i + 1 < cs.length && /[A-Za-z]{3}/.test(cs[i + 1]) && cs[i + 1].length < 120) {
+        if (!out.has(cs[i])) out.set(cs[i], cs[i + 1]);
+        break;
+      }
+    }
+  }
+  return [...out.entries()];
+}
+async function carregarProdutosLinx(nav, foto) {
+  if (_produtosLinx && _produtosLinx.length) return;
+  // 1º) site
+  try {
+    const url = (env.SITE_URL || "").replace(/\/+$/, "");
+    if (url && env.ROBO_TOKEN) {
+      const r = await fetch(url + "/api/robo/linx-produtos", { headers: { "x-robo-token": env.ROBO_TOKEN } });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(j.itens) && j.itens.length >= 20) { _produtosLinx = j.itens; console.log(`  produtos do Linx: ${j.itens.length} (planilha do site)`); return; }
+    }
+  } catch { /* segue para o Linx */ }
+  // 2º) cópia de menos de 12 h guardada pelo próprio robô
+  try {
+    const c = JSON.parse(fs.readFileSync(ARQ_PROD_LINX, "utf8"));
+    if (c && Array.isArray(c.itens) && c.itens.length >= 20 && Date.now() - Date.parse(c.quando) < 12 * 3600e3) { _produtosLinx = c.itens; console.log(`  produtos do Linx: ${c.itens.length} (cópia de ${c.quando})`); return; }
+  } catch { /* sem cópia */ }
+  // 3º) Linx: Relatórios → Estoque → Posição
+  const t0 = Date.now();
+  const fr = await abrirRelatorio(nav, foto, "Estoque", "Posição", "Curva ABC");
+  await fr.evaluate(() => {
+    for (const s of document.querySelectorAll("select")) {
+      const ops = [...s.options];
+      const sint = ops.find((o) => /sint[eé]tico/i.test(o.text));
+      if (sint && ops.some((o) => /anal[ií]tico/i.test(o.text)) && s.value !== sint.value) { s.value = sint.value; s.dispatchEvent(new Event("change", { bubbles: true })); }
+    }
+  }).catch(() => {});
+  await esperar(800);
+  await clicarOK(fr);
+  let itens = [];
+  for (let t = 0; t < 60 && itens.length < 20; t++) {
+    await esperar(2000);
+    await fecharAvisos(nav).catch(() => {});
+    const pags = nav.page.context().pages();
+    for (const pg of pags) for (const f of pg.frames()) {
+      const l = await f.evaluate(lerProdutosTabela).catch(() => []);
+      if (l.length > itens.length) itens = l;
+    }
+  }
+  await foto(`C. Posição de estoque: ${itens.length} produtos`).catch(() => {});
+  // fecha janela extra que o relatório tenha aberto
+  for (const pg of nav.page.context().pages()) if (pg !== nav.page) await pg.close().catch(() => {});
+  console.log(`  produtos do Linx: ${itens.length} (relatório Posição, ${Math.round((Date.now() - t0) / 1000)} s)`);
+  if (itens.length) console.log("  exemplo:", JSON.stringify(itens.slice(0, 3)));
+  if (itens.length < 20) { _produtosLinx = []; return; }
+  _produtosLinx = itens;
+  try { fs.mkdirSync("dados", { recursive: true }); fs.writeFileSync(ARQ_PROD_LINX, JSON.stringify({ quando: new Date().toISOString(), itens })); } catch { /* ok */ }
+}
 function nomeChave(s) {
   let t = String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   t = t.replace(/^\s*\d{4,}\s*-\s*/, " "); // "0001000130 - SCHWEPPES..." → tira o código do fornecedor
@@ -1787,13 +1816,13 @@ function nomeChave(s) {
 }
 async function acharProdutoPorNome(descNota) {
   const url = (env.SITE_URL || "").replace(/\/+$/, "");
-  if (!url || !env.ROBO_TOKEN) return { motivo: "sem SITE_URL/ROBO_TOKEN no passo do robô" };
+  if (!_produtosLinx && (!url || !env.ROBO_TOKEN)) return { motivo: "sem SITE_URL/ROBO_TOKEN no passo do robô" };
   if (!_produtosLinx) {
-    const r = await fetch(url + "/api/robo/linx-produtos", { headers: { "x-robo-token": env.ROBO_TOKEN } });
+    const r = await fetch(url + "/api/robo/linx-produtos", { headers: { "x-robo-token": env.ROBO_TOKEN } }).catch(() => ({ ok: false, json: async () => ({}) }));
     const j = await r.json().catch(() => ({}));
     _produtosLinx = r.ok && Array.isArray(j.itens) ? j.itens : [];
   }
-  if (!_produtosLinx.length) return { motivo: "o site não tem a lista de produtos do Linx: envie a planilha Posição de Estoque na tela Desligados com estoque" };
+  if (!_produtosLinx.length) return { motivo: "não consegui ler a lista de produtos do Linx (relatório Estoque → Posição)" };
   const a = nomeChave(descNota);
   if (!a.vol || !a.pal.size) return { motivo: "nome da nota sem tamanho (ml/L)" };
   const cands = [];
@@ -2154,6 +2183,8 @@ export async function lerManifestacao() {
       // diagnóstico: o que a fila.json tem ANTES de qualquer filtro (pra ver o que as fotos do grupo realmente acharam)
       await foto("A0. fila.json bruta (antes de filtrar)", JSON.stringify({ fila, verificar, esperando: auto.esperando }).slice(0, 8000)).catch(() => {});
       const gravar = (env.GRAVAR || "").trim() === "sim";
+      // v46j: antes de abrir as notas, garante a lista de produtos do Linx (para associar pelo nome)
+      if (fila.length) await carregarProdutosLinx(nav, foto).catch((eP) => console.log("  produtos do Linx: falhou –", String(eP && eP.message ? eP.message : eP)));
       let pend = null;
       try {
         pend = await lerPendentesImportar(nav, foto);
@@ -2506,6 +2537,20 @@ function blocoNota(x, tipo) {
  
 async function main() {
   const modo = (env.MODO || "valer").trim();
+  // v46k: o horário automático (6h) só lê o Linx se ninguém já puxou aquele dia pelo site
+  if (modo === "caixa" && env.GITHUB_EVENT_NAME === "schedule" && env.SITE_URL && env.ROBO_TOKEN) {
+    try {
+      const dia = diaDoCaixa();
+      const r = await fetch(env.SITE_URL.replace(/\/+$/, "") + "/api/robo/linx-lido?dia=" + dia, { headers: { "x-robo-token": env.ROBO_TOKEN } });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.lido) {
+        console.log(`O Linx de ${dia} já foi puxado pelo site (${j.lidoEm}). Nada a fazer.`);
+        return;
+      }
+    } catch (e) {
+      console.log("não consegui perguntar ao site se o Linx já foi puxado; vou ler: " + String(e.message || e).slice(0, 100));
+    }
+  }
   if (modo === "teste_precos") {
     // dados reais das janelas "Atualizar informações dos produtos" das notas lançadas à mão em 30/11/2026
     const linha = (produto, custo, atual, sugerido, mk) => ({ produto, custo, atual, sugerido, mkAtual: mk });
@@ -2609,7 +2654,7 @@ async function main() {
     const L = [`🧾 *Robô do caixa · turno de ${ddmmaaaa(cx.dia || diaDoCaixa())}*`];
     let ok = false;
     try {
-      if (cx.movimento || (cx.sangrias || []).length) {
+      if (cx.movimento || (cx.sangrias || []).length || cx.semTurno) {
         const parcial = cx.parcial;
         delete cx.parcial;
         const resp = await enviarCaixaAoSite(cx);
