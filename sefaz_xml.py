@@ -1,4 +1,4 @@
-# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 5)
+# Robô de notas · baixa o XML das notas direto da SEFAZ com o certificado A1 da loja.  (versão 6)
 #
 # Roda no fotos.yml logo depois de "Ler as fotos" (que gera fila.json) e antes de "Lançar as notas da fila".
 # Para cada nota que chegou (foto no site ou no grupo) e ainda não tem XML:
@@ -13,7 +13,9 @@
 #
 # Segredos: CERT_A1_BASE64 (o arquivo .pfx em base64) e CERT_A1_SENHA. Sem eles, o script não faz nada.
 
+from concurrent.futures import ThreadPoolExecutor
 import base64
+from decimal import Decimal
 import datetime as dt
 import gzip
 import hashlib
@@ -29,6 +31,7 @@ CNPJ = re.sub(r"\D", "", E.get("CNPJ_LOJA") or "37464507000378")
 UF_AUTOR = (E.get("UF_LOJA") or "23").strip()  # 23 = Ceará
 LIMITE_HORA = 18
 MAX_RODADA = int(E.get("SEFAZ_MAX_RODADA") or "8")
+MAX_SEGUNDOS = 180  # v6: tempo máximo do passo da SEFAZ por rodada
 ARQ_CONTROLE = os.path.join("dados", "sefaz.json")
 FUSO = dt.timezone(dt.timedelta(hours=-3))
 
@@ -378,9 +381,85 @@ def salvar_controle(c):
 
 
 # ---------------------------------------------------------------- principal
+def falta_no_xml(xml):
+    """O que falta para o XML servir (vai para o log, para saber por que não foi usado)."""
+    partes = {"<infNFe": "dados da nota", "<det ": "produtos", "<protNFe": "protocolo de autorização"}
+    raiz = (re.search(r"<([A-Za-z][\w:]*)", xml or "") or [None, "?"])[1]
+    return f"falta {', '.join(n for t, n in partes.items() if t not in (xml or '')) or 'nada'}; começa por <{raiz}>, {len(xml or '')} letras"
+
+
+def sefaz_responde():
+    """v6: testa em segundos se a SEFAZ aceita conexão daqui. Em 23/12 ela não aceitou e o passo gastou 10 minutos."""
+    import socket
+    from urllib.parse import urlsplit
+    host = urlsplit(URL_DIST).hostname
+    for _ in range(2):
+        try:
+            socket.create_connection((host, 443), timeout=8).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
 def xml_bom(xml):
     """XML completo da NF-e (com produtos e protocolo de autorização), não só o resumo."""
     return bool(xml) and "<infNFe" in xml and "<det " in xml and "<protNFe" in xml
+
+
+def arrumar_xml(xml, chave):
+    """v6: o consultadanfe.com passou a mandar a nota com todos os dados, mas remontada fora do layout oficial da NF-e:
+    campos em ordem trocada e nItem/versao como campos em vez de atributos. Aqui os MESMOS dados voltam para o layout
+    (ordem em nfe_ordem.json, tirada dos schemas oficiais). Nenhum valor é criado ou alterado, e a nota continua SEM
+    assinatura digital. Só aceita se a nota for mesmo esta, da loja, autorizada e com a soma dos itens certa."""
+    import xml.etree.ElementTree as ET
+    ns = "{" + NS_NFE + "}"
+    raiz = ET.fromstring(xml.encode("utf-8"))
+    nome = lambda e: e.tag.replace(ns, "")
+    txt = lambda e, cam: (e.findtext("/".join(ns + p for p in cam.split("/"))) or "").strip() if e is not None else ""
+    if nome(raiz) != "nfeProc" or raiz.find(ns + "NFe") is None or raiz.find(ns + "protNFe") is None:
+        raise ValueError("não é uma NF-e com protocolo")
+    versao = raiz.get("versao") or txt(raiz, "versao") or "4.00"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "nfe_ordem.json"), encoding="utf-8") as f:
+        ordem = json.load(f)
+    atributos = {"nfeProc": ["versao"], "protNFe": ["versao"], "infNFe": ["versao", "Id"], "det": ["nItem"],
+                 "obsCont": ["xCampo"], "obsFisco": ["xCampo"]}
+
+    def arrumar(e, cam):
+        for a in atributos.get(nome(e), []):
+            f = e.find(ns + a)
+            if f is not None:
+                e.set(a, e.get(a) or (f.text or "").strip())
+                e.remove(f)
+        lista = ordem.get(cam)
+        if lista:
+            e[:] = sorted(e, key=lambda f: lista.index(nome(f)) if nome(f) in lista else len(lista))  # campo novo vai para o fim; repetidos mantêm a ordem
+        for f in e:
+            arrumar(f, nome(f) if cam == "nfeProc" else cam + "/" + nome(f))
+
+    arrumar(raiz, "nfeProc")
+    inf = raiz.find(f"{ns}NFe/{ns}infNFe")
+    inf.set("versao", inf.get("versao") or versao)
+    prot = raiz.find(ns + "protNFe")
+    prot.set("versao", prot.get("versao") or versao)
+    dets = sorted(inf.findall(ns + "det"), key=lambda d: int(d.get("nItem") or 0))
+    pos = [i for i, f in enumerate(inf) if nome(f) == "det"]
+    for i, d in zip(pos, dets):
+        inf[i] = d
+    # conferência: é esta nota, da loja, autorizada, e os itens somam o total de produtos
+    if inf.get("Id") != "NFe" + chave or txt(prot, "infProt/chNFe") != chave:
+        raise ValueError("a chave dentro do XML é de outra nota")
+    if txt(prot, "infProt/cStat") not in ("100", "150") or not txt(prot, "infProt/nProt"):
+        raise ValueError("nota sem autorização da SEFAZ")
+    if txt(inf, "dest/CNPJ") != CNPJ:
+        raise ValueError("o destinatário não é a loja")
+    if not dets or [int(d.get("nItem") or 0) for d in dets] != list(range(1, len(dets) + 1)):
+        raise ValueError("faltam itens na nota")
+    soma = sum(Decimal(txt(d, "prod/vProd")) for d in dets if txt(d, "prod/indTot") != "0")
+    if abs(soma - Decimal(txt(inf, "total/ICMSTot/vProd"))) > Decimal("0.05"):
+        raise ValueError(f"os itens somam {soma}, mas a nota diz {txt(inf, 'total/ICMSTot/vProd')}")
+    ET.register_namespace("", NS_NFE)
+    return '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(raiz, encoding="unicode")
 
 
 def baixar_consultadanfe(chave):
@@ -421,7 +500,7 @@ def mover_para_fila(F, obtidas, origem):
 
 
 def main():
-    log("sefaz_xml versão 5 (1º consultadanfe.com, depois SEFAZ com o certificado)")
+    log("sefaz_xml versão 6 (1º consultadanfe.com, depois SEFAZ com o certificado)")
     if (E.get("MODO") or "").strip() == "certificado":
         # teste: só abre o certificado e mostra de quem é e quando vence (não consulta nada na SEFAZ)
         if not carregar_certificado():
@@ -454,22 +533,39 @@ def main():
     # 1) consultadanfe.com: rápido, sem certificado e sem esperar Ciência
     if (E.get("USAR_CONSULTADANFE") or "sim").strip() != "nao":
         pegas = []
-        for c in alvos[:20]:
-            num = int(c[25:34])
+        # v6: 3 notas por vez (antes era uma de cada vez, e cada resposta pode levar até 60 s). Limite deles: 60/min.
+        def buscar(c):
+            t0 = time.time()
             try:
-                xml, st = baixar_consultadanfe(c)
+                return (*baixar_consultadanfe(c), None, time.time() - t0)
+            except Exception as e:
+                return None, "", e, time.time() - t0
+        lote = alvos[:20]
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            respostas = list(ex.map(buscar, lote))
+        for c, (xml, st, erro, seg) in zip(lote, respostas):
+            num = int(c[25:34])
+            log(f"  nota {num}: consultadanfe.com respondeu em {seg:.0f} s")
+            try:
+                if erro:
+                    raise erro
+                if xml and not xml_bom(xml):
+                    try:
+                        xml = arrumar_xml(xml, c)
+                        log(f"  nota {num}: XML veio fora do layout oficial; coloquei os mesmos dados na ordem certa")
+                    except Exception as e:
+                        log(f"  nota {num}: não consegui arrumar o XML: {e}")
                 if xml_bom(xml):
                     with open(os.path.join("xml_grupo", c + ".xml"), "w", encoding="utf-8") as fx:
                         fx.write(xml)
                     pegas.append(c)
                     log(f"  nota {num}: XML baixado do consultadanfe.com ✓" + ("" if "<Signature" in xml else " (sem assinatura digital)"))
                 elif xml:
-                    log(f"  nota {num}: consultadanfe.com mandou um XML incompleto (sem produtos ou sem protocolo) – não uso")
+                    log(f"  nota {num}: consultadanfe.com mandou um XML incompleto ({falta_no_xml(xml)}) – não uso")
                 else:
                     log(f"  nota {num}: consultadanfe.com não achou ({st})")
             except Exception as e:
                 log(f"  nota {num}: erro no consultadanfe.com: {e}")
-            time.sleep(1.5)
         if pegas:
             mover_para_fila(F, pegas, "xml_consultadanfe")
             alvos = [c for c in alvos if c not in pegas]
@@ -498,8 +594,17 @@ def main():
     if C.get("bloqueado_ate", 0) > time.time():
         log(f"A SEFAZ bloqueou consultas até {dt.datetime.fromtimestamp(C['bloqueado_ate'], FUSO):%H:%M} (limite por hora): tento na próxima rodada.")
         return
-    obtidas, feitas = [], 0
+    if not sefaz_responde():
+        log("A SEFAZ não aceitou conexão deste computador (GitHub) agora: pulo a SEFAZ nesta rodada.")
+        return
+    obtidas, feitas, falhas, inicio = [], 0, 0, time.time()
     for c in alvos[:MAX_RODADA]:
+        # v6: SEFAZ fora do ar ou muito lenta não segura as notas que já têm XML; o que faltar vai na próxima rodada
+        if falhas >= 2 or time.time() - inicio > MAX_SEGUNDOS:
+            log("A SEFAZ não está respondendo: o resto fica para a próxima rodada." if falhas >= 2
+                else f"A SEFAZ passou de {MAX_SEGUNDOS // 60} minutos: o resto fica para a próxima rodada.")
+            break
+        t0 = time.time()
         if len(C["consultas"]) >= LIMITE_HORA:
             log("Cheguei a 18 consultas na última hora: o resto fica para a próxima rodada.")
             break
@@ -515,6 +620,7 @@ def main():
                     log(f"  nota {num}: assinatura recusada – não gasto consulta com ela")
                     continue
             cs, mot, xml, resumo = consultar(c, cert)
+            falhas = 0
             C["consultas"].append(time.time())
             feitas += 1
             if cs == "656":
@@ -531,7 +637,9 @@ def main():
             else:
                 log(f"  nota {num}: {cs} {mot}")
         except Exception as e:
+            falhas += 1
             log(f"  nota {num}: erro falando com a SEFAZ: {e}")
+        log(f"  nota {num}: SEFAZ levou {time.time() - t0:.0f} s")
         time.sleep(2)
     # limpa a memória de Ciências com mais de 90 dias
     C["ciencia"] = {k: v for k, v in C["ciencia"].items() if time.time() - v < 90 * 86400}

@@ -845,6 +845,67 @@ def gelar_enviar():
         print("Bebidas gelando: o site não aceitou (já tem a versão 2026.12.17h?):", e)
 
 
+def casa(x, ch, num):
+    """O resultado x é desta nota? Pela chave (dois fornecedores podem ter o mesmo número); sem chave, pelo número."""
+    c = str(x.get("chave") or "")
+    return c == ch if len(c) == 44 else str(x.get("nota") or "").lstrip("0") == num
+
+
+def avisos_das_notas(mapa, res, lancadas, ja, esperando, so_terminadas=False):
+    gravar = (E.get("GRAVAR") or "").strip() == "sim"
+    avisos = []
+    for m in mapa:
+        ch, num = m["chave"], str(int(m["chave"][25:34]))
+        info = descrever(ch)
+        nome = f"{info['fornecedor']} – nota nº {info['numero']}"
+        if so_terminadas and not any(casa(x, ch, num) for x in res):
+            continue
+        if ch[20:22] == "65":
+            avisos.append({"id": m["id"], "status": "manual", "chave": ch, "detalhe": "Nota de consumidor (NFC-e, compra em mercado): o robô não lança – lance à mão no Linx e aperte \"já foi lançada\"."})
+            continue
+        if ch in lancadas or ch in ja:
+            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já está lançada no Linx ✓"})
+            continue
+        r = next((x for x in res if casa(x, ch, num)), None)
+        if r is None:
+            if ch in esperando:
+                avisos.append({"id": m["id"], "status": "esperando", "chave": ch,
+                               "detalhe": f"{nome}: ainda não apareceu no Linx (a SEFAZ libera em algumas horas). O robô tenta de novo sozinho."})
+            elif m.get("status") == "nova":
+                avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô."})
+            continue
+        travas = "; ".join(r.get("travas") or [])[:300]
+        if r.get("gravada") or (r.get("etapa") == "já lançada"):
+            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: lançada no Linx ✓"})
+        elif r.get("erro"):
+            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: erro – {str(r['erro'])[:250]}. O robô tenta de novo no próximo horário."})
+        elif travas and re.search(r"(?i)xml|ci[eê]ncia|sefaz|resumo", travas):
+            avisos.append({"id": m["id"], "status": "esperando", "chave": ch, "detalhe": f"{nome}: esperando a SEFAZ liberar o XML. O robô tenta de novo sozinho."})
+        elif travas:
+            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: o robô não gravou – {travas}"})
+        elif not gravar:
+            avisos.append({"id": m["id"], "status": "ensaio", "chave": ch, "detalhe": f"{nome}: ensaio feito (nada gravado)."})
+        elif r.get("etapa") == "salvar clicado" and so_terminadas:
+            avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: gravada, conferindo no Linx."})
+        else:
+            avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô ({r.get('etapa') or 'em andamento'})."})
+    return avisos
+
+
+def modo_parcial():
+    """v47: no meio do lançamento, conta ao site só as notas que já terminaram (não encerra a rodada)."""
+    try:
+        with open("site_notas.json", encoding="utf-8") as f:
+            mapa = json.load(f) or []
+        with open("auto-parcial.json", encoding="utf-8") as f:
+            res = json.load(f) or []
+    except (OSError, ValueError):
+        return
+    avisos = avisos_das_notas(mapa, res, set(), set(), set(), so_terminadas=True)
+    if avisos:
+        site("POST", "/api/robo/notas-fotos", {"itens": avisos})
+
+
 def modo_retorno():
     """Depois do lançamento: conta ao site o que aconteceu com cada foto enviada por lá
     (e avisa que a rodada acabou: se chegou foto nova no meio, o site chama a próxima rodada na hora)."""
@@ -888,39 +949,24 @@ def modo_retorno():
             fila = json.load(f) or {}
     lancadas = set(fila.get("lancadas_site") or [])
     esperando = {x.get("chave") for x in (fila.get("esperando_linx") or [])}
-    gravar = (E.get("GRAVAR") or "").strip() == "sim"
-    avisos = []
-    for m in mapa:
-        ch, num = m["chave"], str(int(m["chave"][25:34]))
-        info = descrever(ch)
-        nome = f"{info['fornecedor']} – nota nº {info['numero']}"
-        if ch[20:22] == "65":
-            avisos.append({"id": m["id"], "status": "manual", "chave": ch, "detalhe": "Nota de consumidor (NFC-e, compra em mercado): o robô não lança – lance à mão no Linx e aperte \"já foi lançada\"."})
-            continue
-        if ch in lancadas or ch in ja:
-            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já está lançada no Linx ✓"})
-            continue
-        r = next((x for x in res if str(x.get("nota") or "").lstrip("0") == num), None)
-        if r is None:
-            if ch in esperando:
-                avisos.append({"id": m["id"], "status": "esperando", "chave": ch,
-                               "detalhe": f"{nome}: ainda não apareceu no Linx (a SEFAZ libera em algumas horas). O robô tenta de novo sozinho."})
-            elif m.get("status") == "nova":
-                avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô."})
-            continue
-        travas = "; ".join(r.get("travas") or [])[:300]
-        if r.get("gravada") or (r.get("etapa") == "já lançada"):
-            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: lançada no Linx ✓"})
-        elif r.get("erro"):
-            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: erro – {str(r['erro'])[:250]}. O robô tenta de novo no próximo horário."})
-        elif travas and re.search(r"(?i)xml|ci[eê]ncia|sefaz|resumo", travas):
-            avisos.append({"id": m["id"], "status": "esperando", "chave": ch, "detalhe": f"{nome}: esperando a SEFAZ liberar o XML. O robô tenta de novo sozinho."})
-        elif travas:
-            avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: o robô não gravou – {travas}"})
-        elif not gravar:
-            avisos.append({"id": m["id"], "status": "ensaio", "chave": ch, "detalhe": f"{nome}: ensaio feito (nada gravado)."})
-        else:
-            avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô ({r.get('etapa') or 'em andamento'})."})
+    avisos = avisos_das_notas(mapa, res, lancadas, ja, esperando)
+    # v47: o robô não chegou a lançar nada (ex.: o Linx não abriu): diz isso no site, em vez de deixar "na fila"
+    if not os.path.exists("auto.json") and os.path.exists("falha-linx.txt"):
+        with open("falha-linx.txt", encoding="utf-8") as f:
+            motivo = f.read().strip()
+        feitas = {a["chave"] for a in avisos if a["status"] in ("lancada", "manual")}
+        avisos = [a for a in avisos if a["chave"] in feitas]
+        # caiu no MEIO do lançamento: as notas que já tinham terminado mantêm o resultado delas
+        if os.path.exists("auto-parcial.json"):
+            with open("auto-parcial.json", encoding="utf-8") as f:
+                parcial = avisos_das_notas([m for m in mapa if m["chave"] not in feitas], json.load(f) or [], set(), set(), set(), so_terminadas=True)
+            avisos += parcial
+            feitas |= {a["chave"] for a in parcial}
+        for m in mapa:
+            if m["chave"] not in feitas:
+                info = descrever(m["chave"])
+                avisos.append({"id": m["id"], "status": "lida", "chave": m["chave"],
+                               "detalhe": f"{info['fornecedor']} – nota nº {info['numero']}: NÃO foi lançada, o robô não conseguiu trabalhar no Linx ({motivo}). Ele tenta de novo no próximo horário, ou aperte Lançar agora."})
     for a in avisos:
         print(" ", a["status"], "·", a["detalhe"])
     try:
@@ -1260,6 +1306,8 @@ if __name__ == "__main__":
         modo_status()
     elif MODO == "fila":
         modo_status(so_fila=True)
+    elif MODO == "parcial":
+        modo_parcial()
     elif MODO == "retorno":
         modo_retorno()
     else:
