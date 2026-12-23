@@ -1,4 +1,4 @@
-// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 47: notas com XML primeiro, o site mostra cada nota na hora, tempo de cada nota no log · 46k: motivo da sangria lendo o quadro certo do Linx, um clique por vez · 46i: associa produto pelo NOME quando o código de barras não existe no Linx · 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
+// Robô de notas fiscais · Sertão Beer (Linx Empório) — Fase 1: só AVISA quando chega nota nova. (versão 48: modo "estoque" lê Estoque → Posição em valor · 47: notas com XML primeiro, o site mostra cada nota na hora, tempo de cada nota no log · 46k: motivo da sangria lendo o quadro certo do Linx, um clique por vez · 46i: associa produto pelo NOME quando o código de barras não existe no Linx · 46h: chama fntMostraDetalhes de qualquer elemento · 46g: abre o + das sangrias pelo comando do próprio Linx e lê o motivo · 46f: sangrias não somem quando a grade do Linx recarrega · manda ao site os itens das notas gravadas, para o aviso de gelar no grupo CAIXA · 46e: caixa mais rápido — manda Movimentação/Sangrias ao site logo, menos fotos e esperas menores)
 // Roda no GitHub Actions (arquivo .github/workflows/robo.yml), de segunda a sábado às 10h, 14h e 18h.
 //
 // O que ele faz: entra no Linx Empório com o seu usuário, abre NF-e → Manifestação → Manifestação dest. NF-e,
@@ -1992,7 +1992,7 @@ export async function lerManifestacao() {
     passos.push({ nome, info, img: pular ? "" : await nav.foto().catch(() => "") });
   };
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null, estoque = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -2079,7 +2079,7 @@ export async function lerManifestacao() {
  
     // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
     // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
-    const pularManifestacao = ["lancar", "auto", "mapear", "caixa", "mapear_caixa"].includes((env.MODO || "").trim());
+    const pularManifestacao = ["lancar", "auto", "mapear", "caixa", "mapear_caixa", "estoque"].includes((env.MODO || "").trim());
     if (pularManifestacao) await foto("4. Modo de lançamento: pulo a Manifestação e vou direto às Notas Fiscais");
     else {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
@@ -2341,6 +2341,10 @@ export async function lerManifestacao() {
     if ((env.MODO || "").trim() === "caixa") {
       caixa = await lerCaixaLinx(nav, foto);
     }
+    if ((env.MODO || "").trim() === "estoque") {
+      const { lerEstoqueLinx } = await import("./estoque.mjs");
+      estoque = await lerEstoqueLinx(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
+    }
     if ((env.MODO || "").trim() === "mapear_caixa") {
       try {
         mapa = await mapearRelatorios(nav, foto);
@@ -2397,7 +2401,7 @@ export async function lerManifestacao() {
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes, caixa };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes, caixa, estoque };
 }
  
 // ---------- mensagens ----------
@@ -2736,6 +2740,17 @@ async function main() {
     if (ok) await enviarStatusSite("linx", true, (cx.avisos || []).join(" · ").slice(0, 250));
     else if (ultimaTent || cx.movimento) await enviarStatusSite("linx", false, (cx.avisos || []).join(" · ").slice(0, 250) || "não consegui mandar para o site");
     if (!ok && !cx.movimento) process.exit(1);
+    return;
+  }
+  // estoque em valor (v48): manda ao site e, se pedido, ao WhatsApp do LEMBRETE_ID. O log é público: nada de R$ aqui
+  if (modo === "estoque") {
+    const { enviarEstoqueAoSite, mensagemEstoque } = await import("./estoque.mjs");
+    const site = await enviarEstoqueAoSite(r.estoque, env);
+    console.log(site.ok ? "✅ Estoque enviado ao site." : "ℹ️ O site no ar ainda não tem a tela do estoque em valor; nada foi guardado lá.");
+    if ((env.AVISAR || "").trim() === "sim") {
+      await enviarWhatsApp(mensagemEstoque(r.estoque), env.LEMBRETE_ID);
+      console.log("✅ Valor enviado no WhatsApp (LEMBRETE_ID).");
+    }
     return;
   }
   if (modo === "mapear_caixa") {
