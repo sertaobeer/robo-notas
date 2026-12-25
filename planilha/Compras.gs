@@ -185,7 +185,7 @@ function doPost(e) {
 
 // ---------- menu e celular ----------
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu("Compras").addItem("Refazer a sugestão", "menuRefazer").addItem("Mostrar endereço para o robô", "mostrarEndereco").addToUi();
+  SpreadsheetApp.getUi().createMenu("Compras").addItem("Refazer a sugestão", "menuRefazer").addItem("Endereço para o robô", "mostrarEndereco").addToUi();
 }
 function menuRefazer() {
   var r = recalcular();
@@ -197,9 +197,12 @@ function onEdit(e) {
   menuRefazer();
 }
 function mostrarEndereco() {
-  var props = PropertiesService.getDocumentProperties(), ui = SpreadsheetApp.getUi();
-  var url = ScriptApp.getService().getUrl();
-  if (!url) { ui.alert("Falta implantar: no editor do script, clique em Implantar > Nova implantação > App da Web."); return; }
+  var ui = SpreadsheetApp.getUi(), props = PropertiesService.getDocumentProperties();
+  var r = ui.prompt("Endereço para o robô", "Cole aqui o endereço do App da Web (termina em /exec) e clique em OK:", ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var url = r.getResponseText().trim();
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { ui.alert("Esse não é o endereço do App da Web. Ele começa com https://script.google.com/macros/s/ e termina em /exec."); return; }
   if (!props.getProperty("chave")) props.setProperty("chave", (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ""));
-  ui.prompt("Endereço para o robô", "Copie o endereço inteiro abaixo e cole no cofre do GitHub (não mande para ninguém):\n\n" + url.replace(/\/dev$/, "/exec") + "?chave=" + props.getProperty("chave"), ui.ButtonSet.OK);
+  var html = '<p style="font:14px sans-serif">Copie tudo (Ctrl+A, Ctrl+C) e cole no cofre do GitHub. Não mande para ninguém.</p><textarea readonly style="width:100%;height:110px">' + url + "?chave=" + props.getProperty("chave") + "</textarea>";
+  ui.showModalDialog(HtmlService.createHtmlOutput(html).setWidth(520).setHeight(230), "Endereço para o robô");
 }
