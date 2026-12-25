@@ -43,6 +43,10 @@ jobs:
           npm install --no-save playwright@1.49.1 xlsx@0.18.5
           npx playwright install --with-deps chromium
 
+      - name: O BEES abre na nuvem? (só a página de entrada, sem login)
+        continue-on-error: true
+        run: node teste_bees.mjs
+
       - name: Esperar os outros robôs saírem do Linx
         # o Linx pode derrubar quem já está logado com o mesmo usuário; espera até 15 min
         env:
@@ -64,7 +68,7 @@ jobs:
 
       - name: Ler o estoque no Linx e mandar para o site
         env:
-          MODO: estoque
+          MODO: teste_vendas
           AVISAR: ${{ github.event.inputs.avisar || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
@@ -74,8 +78,8 @@ jobs:
           API_TOKEN: ${{ secrets.API_TOKEN }}
           LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
         run: |
-          for t in 1 2 3; do
-            export TENTATIVA=$t TENTATIVAS=3
+          for t in 1; do
+            export TENTATIVA=$t TENTATIVAS=1
             if node robo.mjs; then exit 0; fi
             echo "Tentativa $t de 3 falhou."
             if [ $t -lt 3 ]; then sleep 75; fi

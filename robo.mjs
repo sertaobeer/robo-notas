@@ -2345,6 +2345,12 @@ export async function lerManifestacao() {
       const { lerEstoqueLinx } = await import("./estoque.mjs");
       estoque = await lerEstoqueLinx(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
     }
+    if ((env.MODO || "").trim() === "teste_vendas") {
+      const v = await import("./vendas.mjs");
+      const fr = await v.abrirRealizadas(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
+      console.log("CAMPOS\n" + (await v.mapearCampos(fr)).join("\n"));
+      estoque = { teste: true };
+    }
     if ((env.MODO || "").trim() === "mapear_caixa") {
       try {
         mapa = await mapearRelatorios(nav, foto);
@@ -2753,6 +2759,7 @@ async function main() {
     }
     return;
   }
+  if (modo === "teste_vendas") return;
   if (modo === "mapear_caixa") {
     salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear_caixa: " + r.mapa.erro : "");
     fs.mkdirSync(PASTA, { recursive: true });
