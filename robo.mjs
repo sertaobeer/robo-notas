@@ -2348,7 +2348,26 @@ export async function lerManifestacao() {
     if ((env.MODO || "").trim() === "teste_vendas") {
       const v = await import("./vendas.mjs");
       const fr = await v.abrirRealizadas(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
-      console.log("CAMPOS\n" + (await v.mapearCampos(fr)).join("\n"));
+      const C = await import("node:crypto"), Z = await import("node:zlib");
+      const out = [];
+      for (const [de, ate] of [["2026-12-11", "2026-12-14"], ["2026-12-08", "2026-12-10"]]) {
+        const r = await v.pesquisar(nav, fr, foto, de, ate).catch((e) => ({ erro: String(e.message || e) }));
+        console.log("PERIODO", de, ate, r.erro || r.campos.join(" "), r.linhas ? r.linhas.length + " linhas" : "", nav.alertas.length + " alertas");
+        out.push({ de, ate, ...r });
+      }
+      const html = await fr.content().catch(() => "");
+      const ch = C.randomBytes(32), iv = C.randomBytes(12), ci = C.createCipheriv("aes-256-gcm", ch, iv);
+      const dado = Buffer.concat([ci.update(Z.gzipSync(JSON.stringify({ out, html: html.slice(0, 900000), alertas: nav.alertas }))), ci.final(), ci.getAuthTag()]);
+      const b64 = Buffer.concat([C.publicEncrypt(`-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmCaWIRD00c4wGQRX85uP
+MVc4H5UgObhWBH3zkWAvG214Yg6l9MMWzi17E4Ye9IoWO0xOGU6TvdQgvr7kpImm
+0jJijBqtc58RcQgARwENDC5+ZT0QMJppc6wvqEGWmsVMO6NlogQtxdJhIIa+f9U2
+QQkvcy+/W5PTngnWKpIQLm95Jmb6HygZdRwNw1aN8M/E1pxkEihgODhcEIziimj/
+ND9P6KMKW6OarKNJfzsnWMfJDYTCW7AIraBIWwtwQWgu3++0q9xtw2cfMdHu1U5x
+vIdKMTIZ2Vtz6eajyTt+GTdctByOfZXp/GFIaZTPmqqrbGVkxaNrDzdh6gPZzxX7
+jQIDAQAB
+-----END PUBLIC KEY-----`, ch), iv, dado]).toString("base64");
+      for (let i = 0; i < b64.length; i += 4000) console.log("CIFRA " + b64.slice(i, i + 4000));
       estoque = { teste: true };
     }
     if ((env.MODO || "").trim() === "mapear_caixa") {
