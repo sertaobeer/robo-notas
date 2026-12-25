@@ -64,7 +64,7 @@ jobs:
 
       - name: Ler o estoque no Linx e mandar para o site
         env:
-          MODO: teste_vendas
+          MODO: estoque
           AVISAR: ${{ github.event.inputs.avisar || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
@@ -78,6 +78,6 @@ jobs:
             export TENTATIVA=$t TENTATIVAS=3
             if node robo.mjs; then exit 0; fi
             echo "Tentativa $t de 3 falhou."
-            if [ $t -lt 3 ]; then sleep 20; fi
+            if [ $t -lt 3 ]; then sleep 75; fi
           done
           exit 1

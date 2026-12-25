@@ -1992,7 +1992,7 @@ export async function lerManifestacao() {
     passos.push({ nome, info, img: pular ? "" : await nav.foto().catch(() => "") });
   };
   let notas = [];
-  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null, estoque = null;
+  let lancadas = null, erroLancadas = "", mapa = null, lanc = null, auto = null, pendentes = null, caixa = null, estoque = null, compras = null;
   try {
     // 1) login
     const r0 = await nav.ir(LINX_URL);
@@ -2079,7 +2079,7 @@ export async function lerManifestacao() {
  
     // nos modos de lançamento a Manifestação não é necessária (a fila vem das fotos e da lista "NF-e importar");
     // pular economiza tempo e evita parar quando a tela de Manifestação está lenta
-    const pularManifestacao = ["lancar", "auto", "mapear", "caixa", "mapear_caixa", "estoque"].includes((env.MODO || "").trim());
+    const pularManifestacao = ["lancar", "auto", "mapear", "caixa", "mapear_caixa", "estoque", "compras"].includes((env.MODO || "").trim());
     if (pularManifestacao) await foto("4. Modo de lançamento: pulo a Manifestação e vou direto às Notas Fiscais");
     else {
     // 3) abrir NF-e → Manifestação → Manifestação dest. NF-e
@@ -2345,30 +2345,12 @@ export async function lerManifestacao() {
       const { lerEstoqueLinx } = await import("./estoque.mjs");
       estoque = await lerEstoqueLinx(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
     }
-    if ((env.MODO || "").trim() === "teste_vendas") {
-      const v = await import("./vendas.mjs");
-      const fr = await v.abrirRealizadas(nav, foto, { abrirMenu, clicarTexto, fecharAvisos });
-      const C = await import("node:crypto"), Z = await import("node:zlib");
-      const out = [];
-      for (const [de, ate] of [["2026-12-11", "2026-12-14"], ["2026-12-08", "2026-12-10"]]) {
-        const r = await v.pesquisar(nav, fr, foto, de, ate).catch((e) => ({ erro: String(e.message || e) }));
-        console.log("PERIODO", de, ate, r.erro || r.campos.join(" "), r.linhas ? r.linhas.length + " linhas" : "", nav.alertas.length + " alertas");
-        out.push({ de, ate, ...r });
-      }
-      const html = await fr.content().catch(() => "");
-      const ch = C.randomBytes(32), iv = C.randomBytes(12), ci = C.createCipheriv("aes-256-gcm", ch, iv);
-      const dado = Buffer.concat([ci.update(Z.gzipSync(JSON.stringify({ out, html: html.slice(0, 900000), alertas: nav.alertas }))), ci.final(), ci.getAuthTag()]);
-      const b64 = Buffer.concat([C.publicEncrypt(`-----BEGIN PUBLIC KEY-----
-MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmCaWIRD00c4wGQRX85uP
-MVc4H5UgObhWBH3zkWAvG214Yg6l9MMWzi17E4Ye9IoWO0xOGU6TvdQgvr7kpImm
-0jJijBqtc58RcQgARwENDC5+ZT0QMJppc6wvqEGWmsVMO6NlogQtxdJhIIa+f9U2
-QQkvcy+/W5PTngnWKpIQLm95Jmb6HygZdRwNw1aN8M/E1pxkEihgODhcEIziimj/
-ND9P6KMKW6OarKNJfzsnWMfJDYTCW7AIraBIWwtwQWgu3++0q9xtw2cfMdHu1U5x
-vIdKMTIZ2Vtz6eajyTt+GTdctByOfZXp/GFIaZTPmqqrbGVkxaNrDzdh6gPZzxX7
-jQIDAQAB
------END PUBLIC KEY-----`, ch), iv, dado]).toString("base64");
-      for (let i = 0; i < b64.length; i += 4000) console.log("CIFRA " + b64.slice(i, i + 4000));
-      estoque = { teste: true };
+    if ((env.MODO || "").trim() === "compras") {
+      const { lerEstoqueLinx } = await import("./estoque.mjs");
+      const { lerVendasLinx } = await import("./vendas.mjs");
+      const aj = { abrirMenu, clicarTexto, fecharAvisos };
+      const vendas = await lerVendasLinx(nav, foto, aj, planoCompras.ler);
+      compras = { vendas, estoque: await lerEstoqueLinx(nav, foto, aj) };
     }
     if ((env.MODO || "").trim() === "mapear_caixa") {
       try {
@@ -2426,7 +2408,7 @@ jQIDAQAB
     if (nav.alertas.length) passos.push({ nome: "Alertas do Linx: " + nav.alertas.join(" | "), img: "" });
     await browser.close().catch(() => {});
   }
-  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes, caixa, estoque };
+  return { notas, passos, lancadas, erroLancadas, mapa, lanc, auto, pendentes, caixa, estoque, compras };
 }
  
 // ---------- mensagens ----------
@@ -2614,6 +2596,11 @@ async function contarFalha(e) {
     if (env.TENTATIVA === "2" && /login do Linx|abrir o Linx/i.test(String(e.message || e))) await esperar(210000);
   }
 }
+async function avisarFalhaCompras(e) {
+  if ((env.AVISAR || "").trim() !== "sim" || !env.LEMBRETE_ID || (env.TENTATIVA && env.TENTATIVA !== env.TENTATIVAS)) return;
+  await enviarWhatsApp(`🛒 *Compras na nuvem*\n❌ A planilha não foi preenchida: ${String((e && e.message) || e).slice(0, 250)}`, env.LEMBRETE_ID).catch(() => {});
+}
+let planoCompras = null; // MODO=compras: quais semanas ler no Linx
 async function main() {
   const modo = (env.MODO || "valer").trim();
   // v46k: o horário automático (6h) só lê o Linx se ninguém já puxou aquele dia pelo site
@@ -2651,6 +2638,11 @@ async function main() {
   }
   let r;
   try {
+    if (modo === "compras") {
+      const { planejar } = await import("./compras.mjs");
+      planoCompras = await planejar(env);
+      console.log(`Compra ${planoCompras.atual.tipo}, semana ${planoCompras.atual.semana}: ${planoCompras.ler.length} período(s) de vendas para ler.`);
+    }
     r = await lerManifestacao();
   } catch (e) {
     salvarDiagnostico(e && e.passos ? { passos: e.passos } : null, String(e && e.message ? e.message : e));
@@ -2661,6 +2653,7 @@ async function main() {
       await enviarStatusSite("linx", false, String(e.message || e).slice(0, 250));
       if (env.LEMBRETE_ID) await enviarWhatsApp(`🧾 *Robô do caixa*\n❌ Não consegui ler o Linx: ${String(e.message || e).slice(0, 250)}`, env.LEMBRETE_ID).catch(() => {});
     }
+    if (modo === "compras") await avisarFalhaCompras(e);
     if (modo === "valer" && env.LEMBRETE_ID && ultima) {
       await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
     }
@@ -2778,7 +2771,15 @@ async function main() {
     }
     return;
   }
-  if (modo === "teste_vendas") return;
+  // compras na nuvem: vendas + estoque do Linx na planilha do Google, com a sugestão refeita. Não compra nada
+  if (modo === "compras") {
+    const { gravarNaPlanilha, mensagemCompras } = await import("./compras.mjs");
+    const g = await gravarNaPlanilha(env, planoCompras, r.compras.vendas, r.compras.estoque).catch(async (e) => { await avisarFalhaCompras(e); throw e; });
+    for (const p of g.periodos) console.log(`  semana ${p.semana}, Compra ${p.tipo}: vendas ${p.vendas || "-"} · estoque ${p.estoque || "-"}`);
+    console.log(`✅ Sugestão da Compra ${g.sugestao.tipo} refeita: ${g.sugestao.itens} produtos.`);
+    if ((env.AVISAR || "").trim() === "sim" && env.LEMBRETE_ID) await enviarWhatsApp(mensagemCompras(planoCompras, g), env.LEMBRETE_ID).catch(() => console.log("  o aviso no WhatsApp não saiu"));
+    return;
+  }
   if (modo === "mapear_caixa") {
     salvarDiagnostico({ ...r, novas: [], texto: "" }, r.mapa && r.mapa.erro ? "mapear_caixa: " + r.mapa.erro : "");
     fs.mkdirSync(PASTA, { recursive: true });

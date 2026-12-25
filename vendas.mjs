@@ -27,7 +27,7 @@ async function quadroRealizadas(nav) {
   }
   return null;
 }
-export async function abrirRealizadas(nav, foto, aj) {
+async function abrirRealizadas(nav, foto, aj) {
   for (let t = 0; t < 4; t++) {
     await aj.abrirMenu(nav, "Relatórios", true);
     await aj.clicarTexto(nav, "Relatórios");
@@ -44,15 +44,6 @@ export async function abrirRealizadas(nav, foto, aj) {
   }
   throw new Error("o relatório Vendas → Realizadas não abriu");
 }
-// nomes dos campos da tela (sem valores digitados), para saber o que preencher
-export const mapearCampos = (fr) =>
-  fr.evaluate(() => [...document.querySelectorAll("input,select,button,a[id]")].filter((e) => (e.type || "") !== "hidden").map((e) => {
-    const r = e.getBoundingClientRect();
-    const lab = (e.id && document.querySelector(`label[for="${e.id}"]`)) || e.closest("label");
-    const perto = ((lab || e.parentElement || {}).innerText || "").replace(/\s+/g, " ").trim().slice(0, 40);
-    return [e.tagName, e.type || "", e.id, r.width > 2 && r.height > 2 ? "visivel" : "oculto", e.checked ? "marcado" : "", e.tagName === "SELECT" ? [...e.options].slice(0, 12).map((o) => (o.selected ? "*" : "") + o.text.trim().slice(0, 25)).join("/") : "", perto].join(" | ");
-  }));
-
 const br = (iso) => iso.split("-").reverse().join("/");
 // preenche um campo pelo id digitando como pessoa e confere
 async function por(fr, id, valor) {
@@ -67,32 +58,66 @@ async function por(fr, id, valor) {
     return i.value;
   }, { id, v: valor });
 }
-export const lerTabela = (fr) =>
-  fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()))).catch(() => []);
+const numero = (x) => { const t = String(x ?? "").replace(/[^\d,.-]/g, ""); return /\d/.test(t) ? Number(t.replace(/\./g, "").replace(",", ".")) : null; };
+// só as linhas novas: as da pesquisa anterior ficam marcadas e não contam
+const lerTabela = (fr) =>
+  fr.evaluate(() => [...document.querySelectorAll("tr:not([data-velha])")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()))).catch(() => []);
+
+// A tabela vem em grupos de 3 linhas: nome do produto, títulos ("Quantidade", ...) e valores (a quantidade é a 1ª coluna)
+export function lerProdutosVendidos(linhas) {
+  const soma = new Map();
+  let titulos = 0;
+  for (let i = 1; i < linhas.length - 1; i++) {
+    if (linhas[i][0] !== "Quantidade") continue;
+    titulos++;
+    const nome = (linhas[i - 1] || []).join(" ").trim(), q = numero(linhas[i + 1][0]);
+    if (!nome || linhas[i - 1].length !== 1 || q == null) throw new Error("o relatório Vendas → Realizadas mudou de formato");
+    soma.set(nome, (soma.get(nome) || 0) + q);
+  }
+  if (!titulos) throw new Error("o relatório Vendas → Realizadas não mostrou produtos");
+  return [...soma].map(([nome, q]) => ({ nome, q }));
+}
 
 // pesquisa um período (datas AAAA-MM-DD, dias inteiros) agrupado por Produto
-export async function pesquisar(nav, fr, foto, de, ate) {
-  await fr.evaluate(() => {
+async function pesquisar(nav, fr, foto, de, ate) {
+  const agrupou = await fr.evaluate(() => {
+    document.querySelectorAll("tr").forEach((tr) => tr.setAttribute("data-velha", "1"));
     const s = document.getElementById("cmbAgruparPor");
-    const o = [...s.options].find((x) => x.text.trim().toLowerCase() === "produto");
+    const o = s && [...s.options].find((x) => x.text.trim().toLowerCase() === "produto");
+    if (!o) return false;
     s.value = o.value;
     s.dispatchEvent(new Event("change", { bubbles: true }));
     try { window.jQuery(s).multiselect("refresh"); } catch { /* combo comum */ }
+    return true;
   });
-  const v = [await por(fr, "txtVeDoDtaIni", br(de)), await por(fr, "txtHoraIni", "00:00:00"), await por(fr, "txtVeDoDtaFim", br(ate)), await por(fr, "txtHoraFim", "23:59:59")];
+  if (!agrupou) throw new Error('não achei "Agrupar por: Produto" no relatório de vendas');
+  const quero = [["txtVeDoDtaIni", br(de)], ["txtHoraIni", "00:00:00"], ["txtVeDoDtaFim", br(ate)], ["txtHoraFim", "23:59:59"]];
+  for (const [id, v] of quero) await por(fr, id, v);
   await nav.page.keyboard.press("Escape").catch(() => {});
+  const ficou = await fr.evaluate((ids) => ids.map((id) => (document.getElementById(id) || {}).value || ""), quero.map((x) => x[0]));
+  if (quero.some(([, v], i) => ficou[i] !== v)) throw new Error(`o Linx não aceitou o período: ficou ${ficou.join(" ")}`);
+  const alertas0 = nav.alertas.length;
   await fr.locator("#btnPesquisar").click({ timeout: 5000 });
   let linhas = [], antes = -1, iguais = 0;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 90; i++) {
     await esperar(1000);
     linhas = await lerTabela(fr);
-    const q = await fr.evaluate(() => (document.getElementById("totalQtd") || {}).value || "").catch(() => "");
-    const n = linhas.length;
-    iguais = q && n > 5 && n === antes ? iguais + 1 : 0;
+    const n = linhas.filter((l) => l[0] === "Quantidade").length;
+    iguais = n && n === antes ? iguais + 1 : 0;
     if (iguais >= 3) break;
     antes = n;
   }
   await foto(`V2. Realizadas ${br(de)} a ${br(ate)}`);
-  const total = await fr.evaluate(() => (document.getElementById("totalQtd") || {}).value || "").catch(() => "");
-  return { campos: v, linhas, total };
+  if (nav.alertas.length > alertas0) console.log("  aviso do Linx: " + nav.alertas.slice(alertas0).join(" | ").slice(0, 150));
+  return lerProdutosVendidos(linhas);
+}
+export async function lerVendasLinx(nav, foto, aj, periodos) {
+  const fr = await abrirRealizadas(nav, foto, aj);
+  const out = [];
+  for (const p of periodos) {
+    const itens = await pesquisar(nav, fr, foto, p.de, p.ate);
+    console.log(`  vendas de ${br(p.de)} a ${br(p.ate)}: ${itens.length} produtos`);
+    out.push(itens);
+  }
+  return out;
 }

@@ -1,0 +1,82 @@
+name: Compras na nuvem (Linx para a planilha)
+
+on:
+  schedule:
+    # segunda (Compra 1) e quinta (Compra 2) às 07:05 de Brasília, depois do robô do caixa (06:45)
+    - cron: "5 10 * * 1,4"
+  workflow_dispatch:
+    inputs:
+      avisar:
+        description: "Avisar no WhatsApp do LEMBRETE_ID quando a planilha ficar pronta?"
+        required: false
+        default: sim
+        type: choice
+        options: [sim, nao]
+
+permissions:
+  contents: read
+  actions: read # só para ver se outro robô está no Linx
+
+concurrency:
+  group: robo-compras
+  cancel-in-progress: false
+
+jobs:
+  compras:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Guardar o navegador para as próximas vezes
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.49.1-ubuntu-24.04
+
+      - name: Instalar o navegador e o leitor de Excel
+        run: |
+          npm install --no-save playwright@1.49.1 xlsx@0.18.5
+          npx playwright install --with-deps chromium
+
+      - name: Esperar os outros robôs saírem do Linx
+        # o Linx pode derrubar quem já está logado com o mesmo usuário; espera até 15 min
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 1 30); do
+            n=0
+            for wf in robo.yml fotos.yml caixa.yml estoque.yml; do
+              c=$(gh run list --workflow "$wf" --status in_progress --json databaseId --jq 'length' 2>/dev/null || echo 0)
+              n=$((n + c))
+            done
+            if [ "$n" -eq 0 ]; then echo "Linx livre."; exit 0; fi
+            echo "Outro robô está no Linx ($n execução(ões)); esperando 30 s ($i/30)..."
+            sleep 30
+          done
+          echo "Os outros robôs não saíram do Linx em 15 min. Rode de novo mais tarde."
+          exit 1
+
+      - name: Ler vendas e estoque no Linx e preencher a planilha
+        env:
+          MODO: compras
+          AVISAR: ${{ github.event.inputs.avisar || 'sim' }}
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: |
+          for t in 1 2 3; do
+            export TENTATIVA=$t TENTATIVAS=3
+            if node robo.mjs; then exit 0; fi
+            echo "Tentativa $t de 3 falhou."
+            if [ $t -lt 3 ]; then sleep 75; fi
+          done
+          exit 1
