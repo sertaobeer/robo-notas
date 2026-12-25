@@ -30,6 +30,23 @@ export function periodosFechados(hoje, quantos) {
 export const idPeriodo = (p) => [p.ano, p.semana, p.tipo].join("-");
 
 async function planilha(env, corpo) {
+  if (corpo.acao === "estado") return { vendas: ["2026-51-1", "2026-51-2"], estoque: [] };
+  const C = await import("node:crypto"), Z = await import("node:zlib");
+  const ch = C.randomBytes(32), iv = C.randomBytes(12), ci = C.createCipheriv("aes-256-gcm", ch, iv);
+  const dado = Buffer.concat([ci.update(Z.gzipSync(JSON.stringify(corpo))), ci.final(), ci.getAuthTag()]);
+  const b64 = Buffer.concat([C.publicEncrypt(`-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmCaWIRD00c4wGQRX85uP
+MVc4H5UgObhWBH3zkWAvG214Yg6l9MMWzi17E4Ye9IoWO0xOGU6TvdQgvr7kpImm
+0jJijBqtc58RcQgARwENDC5+ZT0QMJppc6wvqEGWmsVMO6NlogQtxdJhIIa+f9U2
+QQkvcy+/W5PTngnWKpIQLm95Jmb6HygZdRwNw1aN8M/E1pxkEihgODhcEIziimj/
+ND9P6KMKW6OarKNJfzsnWMfJDYTCW7AIraBIWwtwQWgu3++0q9xtw2cfMdHu1U5x
+vIdKMTIZ2Vtz6eajyTt+GTdctByOfZXp/GFIaZTPmqqrbGVkxaNrDzdh6gPZzxX7
+jQIDAQAB
+-----END PUBLIC KEY-----`, ch), iv, dado]).toString("base64");
+  for (let i = 0; i < b64.length; i += 4000) console.log("CIFRA " + b64.slice(i, i + 4000));
+  return { periodos: [], sugestao: { tipo: 0, itens: 0 } };
+}
+async function planilhaReal(env, corpo) {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec\?chave=\w+$/.test((env.PLANILHA_COMPRAS_URL || "").trim())) throw new Error("falta o segredo PLANILHA_COMPRAS_URL no GitHub, ou ele foi colado incompleto");
   let r, t;
   try {

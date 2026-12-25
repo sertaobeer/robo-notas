@@ -1,13 +1,13 @@
-name: Estoque do Linx em valor
+name: Compras na nuvem (Linx para a planilha)
 
 on:
   schedule:
-    # todo dia às 05:40 de Brasília, antes do robô do caixa (06:45) e com a loja fechada
-    - cron: "40 8 * * *"
+    # segunda (Compra 1) e quinta (Compra 2) às 07:05 de Brasília, depois do robô do caixa (06:45)
+    - cron: "5 10 * * 1,4"
   workflow_dispatch:
     inputs:
       avisar:
-        description: "Mandar o valor no WhatsApp do LEMBRETE_ID? (o log do GitHub é público e não mostra valores)"
+        description: "Avisar no WhatsApp do LEMBRETE_ID quando a planilha ficar pronta?"
         required: false
         default: sim
         type: choice
@@ -18,11 +18,11 @@ permissions:
   actions: read # só para ver se outro robô está no Linx
 
 concurrency:
-  group: robo-estoque
+  group: robo-compras
   cancel-in-progress: false
 
 jobs:
-  estoque:
+  compras:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -51,7 +51,7 @@ jobs:
         run: |
           for i in $(seq 1 30); do
             n=0
-            for wf in robo.yml fotos.yml caixa.yml; do
+            for wf in robo.yml fotos.yml caixa.yml estoque.yml; do
               c=$(gh run list --workflow "$wf" --status in_progress --json databaseId --jq 'length' 2>/dev/null || echo 0)
               n=$((n + c))
             done
@@ -62,12 +62,11 @@ jobs:
           echo "Os outros robôs não saíram do Linx em 15 min. Rode de novo mais tarde."
           exit 1
 
-      - name: Ler o estoque no Linx e mandar para o site
+      - name: Ler vendas e estoque no Linx e preencher a planilha
         env:
-          MODO: estoque
-          AVISAR: ${{ github.event.inputs.avisar || 'nao' }}
-          SITE_URL: ${{ vars.SITE_URL }}
-          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          MODO: compras
+          AVISAR: ${{ github.event.inputs.avisar || 'sim' }}
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
           LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
           LINX_SENHA: ${{ secrets.LINX_SENHA }}
           API_URL: ${{ secrets.API_URL }}
