@@ -10,7 +10,7 @@ const CHAVE_PUBLICA = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmCaWIRD00c4wG
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // telas do teste saem cifradas: só quem tem a chave particular consegue abrir
-function cifrar(obj) {
+export function cifrar(obj) {
   const chave = crypto.randomBytes(32), iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", chave, iv);
   const corpo = Buffer.concat([c.update(zlib.gzipSync(JSON.stringify(obj))), c.final()]);
@@ -19,7 +19,7 @@ function cifrar(obj) {
   for (let i = 0; i < b64.length; i += 4000) console.log("CIFRA " + b64.slice(i, i + 4000));
 }
 
-async function tela(page, nome, comHtml) {
+export async function tela(page, nome, comHtml) {
   const foto = await page.screenshot({ type: "jpeg", quality: 45 }).then((b) => b.toString("base64")).catch(() => "");
   const texto = await page.evaluate(() => document.body.innerText.slice(0, 6000)).catch(() => "");
   const campos = await page.evaluate(() => [...document.querySelectorAll("input,button,[role=button],a[data-testid]")].slice(0, 250).map((e) => ({
@@ -68,38 +68,31 @@ export async function entrarNoBees(page, usuario, senha, fotos = []) {
   return "nao-sei";
 }
 
-const DIZER = {
-  "entrou": "✅ Entrou no BEES pela nuvem, sem pedir código.",
-  "codigo": "⛔ O BEES pediu código de verificação. O robô parou.",
-  "captcha": "⛔ O BEES pediu captcha. O robô parou.",
-  "recusado": "⛔ O BEES recusou o usuário ou a senha. O robô não tentou de novo.",
-  "sem-segredo": "Os segredos BEES_USUARIO e BEES_SENHA ainda não estão no GitHub. Só olhei a tela de entrada.",
-  "nao-sei": "⛔ A tela depois da senha não é nenhuma das que o robô conhece. Ele parou.",
-};
+// Recusa os cookies opcionais; o aviso cobre os botões de baixo.
+export async function semCookies(page) {
+  await page.locator("#onetrust-reject-all-handler").click({ timeout: 4000 }).catch(() => {});
+}
 
-if (process.env.MODO === "bees-teste") {
-  const b = await chromium.launch();
-  const page = await (await b.newContext({ locale: "pt-BR", timezoneId: "America/Fortaleza", viewport: { width: 1366, height: 850 } })).newPage();
-  const fotos = [];
-  let r = "nao-sei";
-  try {
-    r = await entrarNoBees(page, (process.env.BEES_USUARIO || "").trim(), process.env.BEES_SENHA || "", fotos);
-    await esperar(4000);
-    fotos.push(await tela(page, "depois"));
-    if (r === "entrou") {
-      // só olha as páginas que o robô do carrinho vai usar; não clica em nada
-      for (const [nome, cam] of [["caminhao", "truck"], ["busca", "catalogsearch/result?q=brahma%20300ml"]]) {
-        await page.goto(SITE + cam, { waitUntil: "domcontentloaded", timeout: 60000 });
-        await esperar(9000);
-        fotos.push(await tela(page, nome, true));
-      }
-    }
-  } catch (e) {
-    console.log("parou em:", String(e.message || e).split("\n")[0].slice(0, 160));
-    fotos.push(await tela(page, "erro"));
+// Lê os produtos da busca: nome, medida, vendedor e se tem estoque.
+export async function buscar(page, texto) {
+  await page.goto(SITE + "catalogsearch/result?q=" + encodeURIComponent(texto), { waitUntil: "domcontentloaded", timeout: 60000 });
+  const cartao = page.locator("#plp_table_scroll_region a[href^='/product/']");
+  for (let i = 0; i < 24; i++) {
+    if (await cartao.count().catch(() => 0)) break;
+    if (/n[ãa]o encontramos|nenhum resultado|0 resultados/i.test(await page.evaluate(() => document.body.innerText).catch(() => ""))) return [];
+    await esperar(500);
   }
-  console.log(DIZER[r]);
-  cifrar({ r, fotos });
-  await b.close();
-  process.exit(r === "entrou" || r === "sem-segredo" ? 0 : 1);
+  await esperar(700);
+  return page.evaluate(() => [...document.querySelectorAll("#plp_table_scroll_region a[href^='/product/']")].map((a) => {
+    const c = a.parentElement, spans = [...a.querySelectorAll("span")].map((s) => s.textContent.trim());
+    return {
+      nome: (a.querySelector("span[title]") || {}).title || "",
+      embalagem: spans.filter((t) => /unidade/i.test(t))[0] || "",
+      vendedor: ((c.innerText.match(/Vendido por:\s*(.+)/) || [])[1] || "").trim(),
+      retornavel: !!a.querySelector("[title='Item retornável']"),
+      semEstoque: !!a.querySelector("[data-testid=badge-out-of-stock]"),
+      botao: !!c.querySelector("[data-testid=add-button]"),
+      id: a.getAttribute("href").split("?")[0],
+    };
+  })).catch(() => []);
 }
