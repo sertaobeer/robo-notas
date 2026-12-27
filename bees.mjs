@@ -106,7 +106,7 @@ export async function travarFechamento(ctx) {
 export async function porNoCarrinho(page, texto, id, quantidade) {
   if (!(await buscar(page, texto)).some((c) => c.id === id)) throw new Error("o produto não apareceu de novo na busca");
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
-  const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=add-cart-dropdown-dropdown-button]");
+  const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=quantity-dropdown]");
   const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
   if (!(await campo.count()) && !(await lista.count())) {
     const ok = espera();
@@ -118,7 +118,8 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
   // alguns fornecedores (Donizete) usam uma lista de quantidades em vez do campo de digitar
   if (await lista.count()) {
     const atual = async () => Number(((await lista.innerText()).match(/\d+/) || [0])[0]);
-    await lista.click({ timeout: 10000 });
+    if ((await atual()) === quantidade) return { ficou: quantidade, max: 0 };
+    await lista.locator("[aria-haspopup=menu]").or(lista).first().click({ timeout: 10000 });
     const opcoes = page.locator("[role=menu] [role^=menuitem]");
     await opcoes.first().waitFor({ timeout: 10000 });
     const textos = (await opcoes.allInnerTexts()).map((t) => t.trim());
@@ -130,7 +131,7 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
     await opcoes.nth(n).click({ timeout: 10000 });
     if (!(await ok)) throw new Error("o BEES não confirmou a quantidade");
     await esperar(800);
-    return { ficou: await atual(), max: 0 };
+    return { ficou: Number(textos[n]), max: 0 };
   }
   const max = Number(await campo.getAttribute("max")) || 0;
   const alvo = max ? Math.min(quantidade, max) : quantidade;
@@ -151,7 +152,7 @@ export async function lerCarrinho(page) {
   for (let i = 0; i < 30 && !(await item.count()); i++) await esperar(500);
   await esperar(2500);
   // cada fornecedor é uma sanfona: abre as que estiverem fechadas
-  for (const b of await page.locator("button[aria-expanded=false]:has([data-testid=delivery-date-message])").all()) { await b.click({ timeout: 3000 }).catch(() => {}); await esperar(1500); }
+  for (const b of await page.locator("[aria-expanded=false]").filter({ hasText: /entrega/i }).all()) { await b.click({ timeout: 3000 }).catch(() => {}); await esperar(1500); }
   if (!(await item.count())) return null;
   return page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => ["/product/" + e.id.slice(13), Number((e.querySelector("[data-testid=product-picker-quantity] input") || {}).value) || 0])));
 }
