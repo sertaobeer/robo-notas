@@ -53,13 +53,23 @@ export async function encherCarrinho(env, itens, espiar) {
     }
 
     // 3) confere no próprio carrinho; vale o que estiver lá
-    const real = await lerCarrinho(page);
+    let real = await lerCarrinho(page);
+    // o que não está lá ganha mais uma chance, e confere de novo
+    const faltou = real ? linhas.filter((l) => l.id && (real[l.id] || 0) < Math.min(soma[l.id], feito[l.id].max || soma[l.id])) : [];
+    if (faltou.length) {
+      console.log(`  ${faltou.length} não apareceram no carrinho; tentando de novo`);
+      for (const l of faltou) await comLimite(porNoCarrinho(page, l.busca, l.id, soma[l.id]), 60000, "pôr no carrinho").then((r) => { feito[l.id] = r; l.erro = ""; }).catch((e) => { l.erro = String(e.message || e).split("\n")[0]; });
+      real = (await lerCarrinho(page)) || real;
+    }
     for (const l of linhas) {
       if (!l.id) continue;
       const tem = real ? real[l.id] || 0 : feito[l.id].ficou;
       l.ficou = soma[l.id] === l.pediu ? tem : Math.min(l.pediu, tem);
       l.situacao = !tem ? "erro" : tem < soma[l.id] ? "parcial" : tem > soma[l.id] ? "minimo" : "ok";
     }
+    const erros = {};
+    for (const l of linhas) if (l.situacao === "erro") erros[(l.erro || "sem motivo").slice(0, 80)] = (erros[(l.erro || "sem motivo").slice(0, 80)] || 0) + 1;
+    for (const [k, v] of Object.entries(erros)) console.log(`  ${v} de fora: ${k}`);
     return { linhas, sessao: await ctx.storageState(), conferido: !!real, outros: Object.keys(real || {}).filter((id) => !soma[id]).length };
   } finally {
     await b.close();

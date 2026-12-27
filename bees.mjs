@@ -161,26 +161,38 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
   return { ficou: Number(await campo.inputValue()) || 0, max };
 }
 
-// O que está mesmo no carrinho, por produto. Se a página não abrir, devolve null.
+// O que está mesmo no carrinho, por produto. Se a página não abrir ou um fornecedor não mostrar os produtos, devolve null.
 export async function lerCarrinho(page) {
-  await page.goto(SITE + "truck", { waitUntil: "domcontentloaded", timeout: 60000 });
   const lojas = page.locator("[id^=cart_] button:has([data-testid^=cart-header-])");
-  await lojas.first().waitFor({ timeout: 20000 }).catch(() => {});
-  await esperar(2500);
+  const abrir = async () => {
+    await page.goto(SITE + "truck", { waitUntil: "domcontentloaded", timeout: 60000 });
+    await lojas.first().waitFor({ timeout: 20000 }).catch(() => {});
+    await esperar(3000);
+  };
   const ler = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => {
     const campo = e.querySelector("[data-testid=product-picker-quantity] input"), botao = e.querySelector("[data-testid=cart-item-quantity] button span");
     return ["/product/" + e.id.slice(13), Number(campo ? campo.value : botao ? botao.textContent : 0) || 0];
   })));
-  // cada fornecedor é uma sanfona, e abrir uma fecha a outra: lê a cada abertura
-  const tudo = await ler();
-  for (let i = 0, n = await lojas.count(); i < n; i++) {
-    const caixa = page.locator("[id^=cart_]:not(#cart_content)").filter({ has: page.locator("button:has([data-testid^=cart-header-])") }).nth(i);
-    if (!(await caixa.locator("[id^=cart_product_]").count())) {
-      await lojas.nth(i).click({ timeout: 5000 }).catch(() => {});
-      await caixa.locator("[id^=cart_product_]").first().waitFor({ timeout: 8000 }).catch(() => {});
-      await esperar(1200);
+  await abrir();
+  const tudo = await ler(), n = await lojas.count();
+  // cada fornecedor é uma sanfona. Abrir uma depois da outra deixa a segunda vazia: recarrega a página para cada uma
+  for (let i = 0; i < n; i++) {
+    let tem = {};
+    for (let t = 0; t < 2 && !Object.keys(tem).length; t++) {
+      if (i || t) await abrir();
+      if (!(await page.locator("[id^=cart_product_]").count())) await lojas.nth(i).click({ timeout: 8000 }).catch(() => {});
+      await page.locator("[id^=cart_product_]").first().waitFor({ timeout: 10000 }).catch(() => {});
+      // lista comprida pode carregar aos poucos: rola até parar de aumentar
+      for (let antes = -1; ;) {
+        await esperar(1200);
+        tem = { ...tem, ...(await ler()) };
+        if (Object.keys(tem).length === antes) break;
+        antes = Object.keys(tem).length;
+        await page.locator("[id^=cart_product_]").last().scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+      }
     }
-    Object.assign(tudo, await ler());
+    if (!Object.keys(tem).length) return null;
+    Object.assign(tudo, tem);
   }
   return Object.keys(tudo).length ? tudo : null;
 }
