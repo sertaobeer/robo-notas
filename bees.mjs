@@ -57,9 +57,9 @@ export async function entrarNoBees(page, usuario, senha, fotos = []) {
   await esperar(1500);
   fotos.push(await tela(page, "entrada"));
   if (!usuario || !senha) return "sem-segredo";
-  await page.locator("input[type=text]:visible, input[type=email]:visible, input[type=tel]:visible").first().fill(usuario);
+  await page.locator("#signInName").fill(usuario);
   await campoSenha.fill(senha);
-  await campoSenha.press("Enter");
+  await page.locator("#continueNew").click();
   for (let i = 0; i < 30; i++) {
     await esperar(2000);
     const s = await situacao(page);
