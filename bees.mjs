@@ -108,9 +108,15 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
   const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=quantity-dropdown]");
   const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
-  if (!(await campo.count()) && !(await lista.count())) {
+  const mais = cartao.locator("[data-testid=add-button]"), canto = cartao.locator("[data-testid=plp-vendor-manufacturer-stack] + div");
+  // já escolhido numa lista: aparece só o número com um "certo"; tocar nele abre a lista de novo
+  if (!(await campo.count()) && !(await lista.count()) && !(await mais.count())) {
+    if (Number((await canto.innerText({ timeout: 5000 })).trim()) === quantidade) return { ficou: quantidade, max: 0 };
+    await canto.locator("button, [role=button], [data-testid]").first().click({ timeout: 10000 });
+    await lista.waitFor({ timeout: 10000 });
+  } else if (!(await campo.count()) && !(await lista.count())) {
     const ok = espera();
-    await cartao.locator("[data-testid=add-button]").click({ timeout: 10000 });
+    await mais.click({ timeout: 10000 });
     const entrou = await ok;
     await campo.or(lista).first().waitFor({ timeout: 10000 });
     if (!entrou && !(await lista.count())) throw new Error("o BEES não confirmou o produto no carrinho");
@@ -152,7 +158,7 @@ export async function lerCarrinho(page) {
   for (let i = 0; i < 30 && !(await item.count()); i++) await esperar(500);
   await esperar(2500);
   // cada fornecedor é uma sanfona: abre as que estiverem fechadas
-  for (const b of await page.locator("[aria-expanded=false]").filter({ hasText: /entrega/i }).all()) { await b.click({ timeout: 3000 }).catch(() => {}); await esperar(1500); }
+  for (const b of await page.locator("[id^=cart_]:not(#cart_content):not(:has([id^=cart_product_])) button:has([data-testid^=cart-header-])").all()) { await b.click({ timeout: 5000 }).catch(() => {}); await esperar(1500); }
   if (!(await item.count())) return null;
   return page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => ["/product/" + e.id.slice(13), Number((e.querySelector("[data-testid=product-picker-quantity] input") || {}).value) || 0])));
 }
