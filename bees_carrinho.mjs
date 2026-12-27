@@ -45,6 +45,7 @@ export async function encherCarrinho(env, itens, aoFalhar) {
 
     // 3) confere no próprio carrinho; vale o que estiver lá
     const real = await lerCarrinho(page);
+    for (const l of linhas) if (l.id) l.tela = feito[l.id].ficou;
     for (const l of linhas) {
       if (!l.id) continue;
       const tem = real ? real[l.id] || 0 : feito[l.id].ficou;

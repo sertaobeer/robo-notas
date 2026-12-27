@@ -104,15 +104,31 @@ export async function travarFechamento(ctx) {
 
 // Deixa o produto com a quantidade pedida (não soma ao que já estava). Devolve quanto ficou e o máximo que o BEES deixa.
 export async function porNoCarrinho(page, texto, id, quantidade) {
-  if (!(await buscar(page, texto)).some((c) => c.id === id)) return { ficou: 0, max: 0 };
+  if (!(await buscar(page, texto)).some((c) => c.id === id)) throw new Error("o produto não apareceu de novo na busca");
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
-  const campo = cartao.locator("[data-testid=input-quantity]");
+  const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=add-cart-dropdown-dropdown-button]");
   const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
-  if (!(await campo.count())) {
+  if (!(await campo.count()) && !(await lista.count())) {
     const ok = espera();
     await cartao.locator("[data-testid=add-button]").click({ timeout: 10000 });
     await ok;
-    await campo.waitFor({ timeout: 10000 });
+    await campo.or(lista).first().waitFor({ timeout: 10000 });
+  }
+  // alguns fornecedores (Donizete) usam uma lista de quantidades em vez do campo de digitar
+  if (await lista.count()) {
+    const atual = async () => Number(((await lista.innerText()).match(/\d+/) || [0])[0]);
+    if ((await atual()) === quantidade) return { ficou: quantidade, max: 0 };
+    await lista.click({ timeout: 10000 });
+    const opcoes = page.locator("[role=menu] [role^=menuitem]");
+    await opcoes.first().waitFor({ timeout: 10000 });
+    const textos = (await opcoes.allInnerTexts()).map((t) => t.trim());
+    const n = textos.findIndex((t) => /^\d+\b/.test(t) && parseInt(t, 10) === quantidade);
+    if (n < 0) throw new Error("a lista de quantidades não tem o número: " + textos.join(", ").slice(0, 200));
+    const ok = espera();
+    await opcoes.nth(n).click({ timeout: 10000 });
+    if (!(await ok)) throw new Error("o BEES não confirmou a quantidade");
+    await esperar(800);
+    return { ficou: await atual(), max: 0 };
   }
   const max = Number(await campo.getAttribute("max")) || 0;
   const alvo = max ? Math.min(quantidade, max) : quantidade;
