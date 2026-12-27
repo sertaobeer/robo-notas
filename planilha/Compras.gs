@@ -166,6 +166,26 @@ function estado_() {
   return { vendas: Object.keys(v), estoque: Object.keys(e) };
 }
 
+// o que comprar, para o robô do BEES encher o carrinho
+function sugestao_() {
+  var aba = aba_("sugestao_compras"), fim = fim_(aba, 1);
+  if (fim < 2) return { itens: [] };
+  return { itens: aba.getRange(2, 1, fim - 1, CAB_SUGESTAO.length).getValues().map(function (r) {
+    return { produto: String(r[0]), tipo: String(r[1]), estoque: numero_(r[3]), un: numero_(r[5]), cx: numero_(r[6]), aviso: String(r[8]) };
+  }) };
+}
+// o que entrou no carrinho e o que faltou, na aba carrinho_bees (só o robô escreve nela)
+function carrinho_(d) {
+  var cab = ["produto", "caixas pedidas", "caixas no carrinho", "produto no BEES", "situação"];
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), aba = ss.getSheetByName("carrinho_bees") || ss.insertSheet("carrinho_bees", ss.getNumSheets());
+  var linhas = [["Carrinho do BEES em " + d.quando, "", "", "", "Pedido NÃO foi fechado"], cab].concat((d.linhas || []).map(function (l) { return cab.map(function (_, i) { return l[i] == null ? "" : l[i]; }); }));
+  aba.clearContents();
+  if (aba.getMaxRows() < linhas.length) aba.insertRowsAfter(aba.getMaxRows(), linhas.length - aba.getMaxRows());
+  aba.getRange(1, 1, linhas.length, cab.length).setValues(linhas);
+  aba.setFrozenRows(2);
+  return { linhas: linhas.length - 2 };
+}
+
 function doPost(e) {
   var saida, trava = LockService.getScriptLock();
   try {
@@ -173,7 +193,7 @@ function doPost(e) {
     if (!certa || !e || !e.parameter || e.parameter.chave !== certa) throw new Error("chave errada");
     trava.waitLock(30000);
     var d = JSON.parse(e.postData.contents);
-    saida = d.acao === "estado" ? estado_() : d.acao === "gravar" ? receber_(d) : { erro: "ação desconhecida" };
+    saida = d.acao === "estado" ? estado_() : d.acao === "gravar" ? receber_(d) : d.acao === "sugestao" ? sugestao_() : d.acao === "carrinho" ? carrinho_(d) : { erro: "ação desconhecida" };
     if (!saida.erro) saida.ok = true;
   } catch (x) {
     saida = { erro: String(x && x.message ? x.message : x) };
