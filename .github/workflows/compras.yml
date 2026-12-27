@@ -69,6 +69,7 @@ jobs:
           exit 1
 
       - name: Ler vendas e estoque no Linx e preencher a planilha
+        id: planilha
         env:
           MODO: compras
           AVISAR: ${{ github.event.inputs.avisar || 'sim' }}
@@ -95,3 +96,10 @@ jobs:
           BEES_USUARIO: ${{ secrets.BEES_USUARIO }}
           BEES_SENHA: ${{ secrets.BEES_SENHA }}
         run: node carrinho.mjs
+
+      - name: Robô auditor (confere a planilha e o carrinho, não muda nada)
+        if: ${{ !cancelled() && steps.planilha.outcome == 'success' }}
+        env:
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
+          COM_CARRINHO: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho || 'nao' }}
+        run: node auditor.mjs

@@ -29,7 +29,7 @@ export async function encherCarrinho(env, itens) {
             if (e.motivo !== "nao-tem") { l.busca = q; break; }
           }
         } catch { e = { motivo: "erro" }; }
-        if (e.motivo) { l.situacao = e.motivo; l.bees = e.achado ? e.achado.nome : (e.opcoes || []).join(" / "); } else { l.id = e.achado.id; l.bees = e.achado.nome; l.pediu = e.caixas; }
+        if (e.motivo) { l.situacao = e.motivo; l.bees = e.achado ? e.achado.nome : (e.opcoes || []).join(" / "); } else { l.id = e.achado.id; l.bees = e.achado.nome; l.pediu = e.caixas; l.porCaixa = e.porCaixa; }
       }
       await p.close();
     }));
@@ -51,7 +51,7 @@ export async function encherCarrinho(env, itens) {
       l.ficou = soma[l.id] === l.pediu ? tem : Math.min(l.pediu, tem);
       l.situacao = !tem ? "erro" : tem < soma[l.id] ? "parcial" : tem > soma[l.id] ? "minimo" : "ok";
     }
-    return { linhas, conferido: !!real, outros: Object.keys(real || {}).filter((id) => !soma[id]).length };
+    return { linhas, sessao: await ctx.storageState(), conferido: !!real, outros: Object.keys(real || {}).filter((id) => !soma[id]).length };
   } finally {
     await b.close();
   }

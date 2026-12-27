@@ -2777,6 +2777,8 @@ async function main() {
     const g = await gravarNaPlanilha(env, planoCompras, r.compras.vendas, r.compras.estoque).catch(async (e) => { await avisarFalhaCompras(e); throw e; });
     for (const p of g.periodos) console.log(`  semana ${p.semana}, Compra ${p.tipo}: vendas ${p.vendas || "-"} · estoque ${p.estoque || "-"}`);
     console.log(`✅ Sugestão da Compra ${g.sugestao.tipo} refeita: ${g.sugestao.itens} produtos.`);
+    // para o robô auditor comparar com a planilha; fica só na máquina desta rodada
+    fs.writeFileSync("compras-lidas.json", JSON.stringify({ atual: planoCompras.atual, vendas: r.compras.vendas[0], estoque: r.compras.estoque.itens }));
     if ((env.AVISAR || "").trim() === "sim" && env.LEMBRETE_ID) await enviarWhatsApp(mensagemCompras(planoCompras, g), env.LEMBRETE_ID).catch(() => console.log("  o aviso no WhatsApp não saiu"));
     return;
   }
