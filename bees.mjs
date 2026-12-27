@@ -110,7 +110,7 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
   await esperar(1500);
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
   const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=quantity-dropdown]");
-  const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
+  const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 8000 }).then((r) => r.ok()).catch(() => false);
   const mais = cartao.locator("[data-testid=add-button]"), canto = cartao.locator("[data-testid=plp-vendor-manufacturer-stack] + div");
   // já escolhido numa lista: aparece só o número com um "certo"; tocar nele abre a lista de novo
   if (!(await campo.count()) && !(await lista.count()) && !(await mais.count())) {
@@ -122,7 +122,14 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
     await mais.click({ timeout: 10000 });
     const entrou = await ok;
     await campo.or(lista).first().waitFor({ timeout: 10000 });
-    if (!entrou && !(await lista.count())) throw new Error("o BEES não confirmou o produto no carrinho");
+    // às vezes o "+" só mostra o número na tela e não avisa o BEES: escrever outro número e voltar faz ele avisar
+    if (!entrou && !(await lista.count())) {
+      const denovo = espera();
+      await campo.fill(String(quantidade + 1));
+      await campo.press("Tab");
+      if (!(await denovo)) throw new Error("o BEES não confirmou o produto no carrinho");
+      await esperar(800);
+    }
   }
   // alguns fornecedores (Donizete) usam uma lista de quantidades em vez do campo de digitar
   if (await lista.count()) {
