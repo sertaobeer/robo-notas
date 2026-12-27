@@ -11,6 +11,7 @@ export async function encherCarrinho(env, itens, aoFalhar) {
     const ctx = await b.newContext({ locale: "pt-BR", timezoneId: "America/Fortaleza", viewport: { width: 1366, height: 850 } });
     await travarFechamento(ctx);
     const page = await ctx.newPage();
+    if (aoFalhar && aoFalhar.pagina) aoFalhar.pagina(page);
     const r = await entrarNoBees(page, (env.BEES_USUARIO || "").trim(), env.BEES_SENHA || "");
     if (r !== "entrou") throw new Error({ codigo: "o BEES pediu código de verificação", captcha: "o BEES pediu captcha", recusado: "o BEES recusou o usuário ou a senha", "sem-segredo": "faltam os segredos BEES_USUARIO e BEES_SENHA" }[r] || "a tela depois da senha do BEES não é conhecida");
     await page.waitForTimeout(3000);
@@ -45,21 +46,22 @@ export async function encherCarrinho(env, itens, aoFalhar) {
 
     // 3) confere no próprio carrinho; vale o que estiver lá
     const real = await lerCarrinho(page);
+    if (aoFalhar) await aoFalhar(page, { produto: "carrinho", erro: JSON.stringify(real) });
     for (const l of linhas) if (l.id) l.tela = feito[l.id].ficou;
     for (const l of linhas) {
       if (!l.id) continue;
       const tem = real ? real[l.id] || 0 : feito[l.id].ficou;
       l.ficou = soma[l.id] === l.pediu ? tem : Math.min(l.pediu, tem);
-      l.situacao = !tem ? "erro" : tem < soma[l.id] ? "parcial" : "ok";
+      l.situacao = !tem ? "erro" : tem < soma[l.id] ? "parcial" : tem > soma[l.id] ? "minimo" : "ok";
     }
-    return { linhas, conferido: !!real };
+    return { linhas, conferido: !!real, outros: Object.keys(real || {}).filter((id) => !soma[id]).length };
   } finally {
     await b.close();
   }
 }
 
 export const DIZER = {
-  ok: "no carrinho", parcial: "entrou menos: o BEES limitou a quantidade", falta: "em falta no BEES", "nao-tem": "não tem no BEES",
+  ok: "no carrinho", parcial: "entrou menos: o BEES limitou a quantidade", minimo: "entrou mais: o fornecedor só vende em múltiplos", falta: "em falta no BEES", "nao-tem": "não tem no BEES",
   duvida: "conferir: há mais de um parecido no BEES", erro: "não consegui pôr: conferir",
 };
 export const linhaPlanilha = (l) => [l.produto, l.pediu || l.cx, l.ficou, l.bees, (DIZER[l.situacao] || l.situacao) + (l.negativo ? "; estoque negativo no Linx" : "")];

@@ -111,19 +111,21 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
   if (!(await campo.count()) && !(await lista.count())) {
     const ok = espera();
     await cartao.locator("[data-testid=add-button]").click({ timeout: 10000 });
-    await ok;
+    const entrou = await ok;
     await campo.or(lista).first().waitFor({ timeout: 10000 });
+    if (!entrou && !(await lista.count())) throw new Error("o BEES não confirmou o produto no carrinho");
   }
   // alguns fornecedores (Donizete) usam uma lista de quantidades em vez do campo de digitar
   if (await lista.count()) {
     const atual = async () => Number(((await lista.innerText()).match(/\d+/) || [0])[0]);
-    if ((await atual()) === quantidade) return { ficou: quantidade, max: 0 };
     await lista.click({ timeout: 10000 });
     const opcoes = page.locator("[role=menu] [role^=menuitem]");
     await opcoes.first().waitFor({ timeout: 10000 });
     const textos = (await opcoes.allInnerTexts()).map((t) => t.trim());
-    const n = textos.findIndex((t) => /^\d+\b/.test(t) && parseInt(t, 10) === quantidade);
-    if (n < 0) throw new Error("a lista de quantidades não tem o número: " + textos.join(", ").slice(0, 200));
+    // só vende de tanto em tanto (ex.: de 6 em 6): pega o primeiro número que cobre a quantidade
+    const n = textos.findIndex((t) => /^\d+$/.test(t) && Number(t) >= quantidade);
+    if (n < 0) throw new Error("a lista de quantidades não chega ao número pedido");
+    if ((await atual()) === Number(textos[n])) { await page.keyboard.press("Escape"); return { ficou: Number(textos[n]), max: 0 }; }
     const ok = espera();
     await opcoes.nth(n).click({ timeout: 10000 });
     if (!(await ok)) throw new Error("o BEES não confirmou a quantidade");

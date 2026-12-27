@@ -12,6 +12,12 @@ on:
         default: sim
         type: choice
         options: [sim, nao]
+      carrinho:
+        description: "Pôr a sugestão no carrinho do BEES? (nunca fecha o pedido)"
+        required: false
+        default: sim
+        type: choice
+        options: [sim, nao]
 
 permissions:
   contents: read
@@ -80,3 +86,12 @@ jobs:
             if [ $t -lt 3 ]; then sleep 75; fi
           done
           exit 1
+
+      - name: Pôr a sugestão no carrinho do BEES (não fecha o pedido)
+        # só quando alguém manda rodar; no horário automático fica só a planilha
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao'
+        env:
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
+          BEES_USUARIO: ${{ secrets.BEES_USUARIO }}
+          BEES_SENHA: ${{ secrets.BEES_SENHA }}
+        run: node carrinho.mjs

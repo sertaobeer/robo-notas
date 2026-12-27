@@ -29,7 +29,7 @@ export function periodosFechados(hoje, quantos) {
 }
 export const idPeriodo = (p) => [p.ano, p.semana, p.tipo].join("-");
 
-async function planilha(env, corpo) {
+export async function planilha(env, corpo) {
   if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec\?chave=\w+$/.test((env.PLANILHA_COMPRAS_URL || "").trim())) throw new Error("falta o segredo PLANILHA_COMPRAS_URL no GitHub, ou ele foi colado incompleto");
   let r, t;
   try {
