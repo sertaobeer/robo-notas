@@ -4,19 +4,24 @@ import { chromium } from "playwright";
 import { entrarNoBees, semCookies, buscar, porNoCarrinho, lerCarrinho, travarFechamento } from "./bees.mjs";
 import { buscas, escolher, foraDoBees } from "./bees_produtos.mjs";
 
+// nada pode travar a rodada: cada produto tem um tempo máximo
+const comLimite = (p, ms, oque) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error("demorou demais: " + oque)), ms); })]).finally(() => clearTimeout(t)); };
+
 // itens: [{produto, un, cx, estoque}] → linhas [{produto, cx, pediu, ficou, bees, situacao, negativo}]
-export async function encherCarrinho(env, itens) {
+export async function encherCarrinho(env, itens, espiar) {
   const b = await chromium.launch();
   try {
     const ctx = await b.newContext({ locale: "pt-BR", timezoneId: "America/Fortaleza", viewport: { width: 1366, height: 850 } });
     await travarFechamento(ctx);
     const page = await ctx.newPage();
+    if (espiar) espiar(page);
     const r = await entrarNoBees(page, (env.BEES_USUARIO || "").trim(), env.BEES_SENHA || "");
     if (r !== "entrou") throw new Error({ codigo: "o BEES pediu código de verificação", captcha: "o BEES pediu captcha", recusado: "o BEES recusou o usuário ou a senha", "sem-segredo": "faltam os segredos BEES_USUARIO e BEES_SENHA" }[r] || "a tela depois da senha do BEES não é conhecida");
     await page.waitForTimeout(3000);
     await semCookies(page);
 
     // 1) acha cada produto (4 abas de cada vez; só leitura)
+    const t0 = Date.now(), minutos = () => ((Date.now() - t0) / 60000).toFixed(1);
     const linhas = itens.map((it) => ({ produto: it.produto, un: it.un, cx: it.cx, negativo: it.estoque < 0, pediu: 0, ficou: 0, bees: "", situacao: "" }));
     const fila = linhas.filter((l) => { if (foraDoBees(l.produto)) l.situacao = "nao-tem"; return !l.situacao; });
     await Promise.all([1, 2, 3, 4].map(async () => {
@@ -25,7 +30,7 @@ export async function encherCarrinho(env, itens) {
         let e = { motivo: "nao-tem" };
         try {
           for (const q of buscas(l.produto)) {
-            e = escolher(l, await buscar(p, q));
+            e = escolher(l, await comLimite(buscar(p, q), 45000, "busca"));
             if (e.motivo !== "nao-tem") { l.busca = q; break; }
           }
         } catch { e = { motivo: "erro" }; }
@@ -34,13 +39,17 @@ export async function encherCarrinho(env, itens) {
       await p.close();
     }));
 
+    console.log(`  procurados: ${linhas.length} produtos em ${minutos()} min; ${linhas.filter((l) => l.id).length} para pôr no carrinho`);
+
     // 2) põe um por um; dois nomes da planilha podem ser o mesmo produto no BEES
     const soma = {};
     for (const l of linhas) if (l.id) soma[l.id] = (soma[l.id] || 0) + l.pediu;
     const feito = {};
     for (const l of linhas) {
       if (!l.id || feito[l.id]) continue;
-      for (let t = 1; t <= 2 && !feito[l.id]; t++) feito[l.id] = await porNoCarrinho(page, l.busca, l.id, soma[l.id]).catch((e) => { l.erro = String(e.message || e).split("\n")[0]; return t === 2 ? { ficou: 0 } : null; });
+      for (let t = 1; t <= 2 && !feito[l.id]; t++) feito[l.id] = await comLimite(porNoCarrinho(page, l.busca, l.id, soma[l.id]), 60000, "pôr no carrinho").catch((e) => { l.erro = String(e.message || e).split("\n")[0]; return t === 2 ? { ficou: 0 } : null; });
+      const n = Object.keys(feito).length;
+      if (n % 10 === 0) console.log(`  ${n} produtos já tentados, ${minutos()} min`);
     }
 
     // 3) confere no próprio carrinho; vale o que estiver lá

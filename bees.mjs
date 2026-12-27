@@ -105,6 +105,9 @@ export async function travarFechamento(ctx) {
 // Deixa o produto com a quantidade pedida (não soma ao que já estava). Devolve quanto ficou e o máximo que o BEES deixa.
 export async function porNoCarrinho(page, texto, id, quantidade) {
   if (!(await buscar(page, texto)).some((c) => c.id === id)) throw new Error("o produto não apareceu de novo na busca");
+  // a tela aparece antes de estar pronta: clicar cedo muda o número na tela, mas o BEES não recebe nada
+  await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
+  await esperar(1500);
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
   const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=quantity-dropdown]");
   const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
