@@ -78,7 +78,7 @@ export async function buscar(page, texto) {
   await page.goto(SITE + "catalogsearch/result?q=" + encodeURIComponent(texto), { waitUntil: "domcontentloaded", timeout: 60000 });
   const cartao = page.locator("#plp_table_scroll_region a[href^='/product/']");
   for (let i = 0; i < 24; i++) {
-    if (await cartao.count().catch(() => 0)) break;
+    if (await cartao.locator("span[title]").count().catch(() => 0)) break;
     if (/n[ãa]o encontramos|nenhum resultado|0 resultados/i.test(await page.evaluate(() => document.body.innerText).catch(() => ""))) return [];
     await esperar(500);
   }
@@ -95,4 +95,45 @@ export async function buscar(page, texto) {
       id: a.getAttribute("href").split("?")[0],
     };
   })).catch(() => []);
+}
+
+// Trava de segurança: o robô nunca clica em continuar/finalizar, e qualquer envio para a tela de fechamento é cortado aqui.
+export async function travarFechamento(ctx) {
+  await ctx.route(/checkout|place-?order|submit-?order|order-service/i, (rota) => (rota.request().method() === "GET" ? rota.continue() : rota.abort()));
+}
+
+// Deixa o produto com a quantidade pedida (não soma ao que já estava). Devolve quanto ficou e o máximo que o BEES deixa.
+export async function porNoCarrinho(page, texto, id, quantidade) {
+  if (!(await buscar(page, texto)).some((c) => c.id === id)) return { ficou: 0, max: 0 };
+  const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
+  const campo = cartao.locator("[data-testid=input-quantity]");
+  const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 15000 }).then((r) => r.ok()).catch(() => false);
+  if (!(await campo.count())) {
+    const ok = espera();
+    await cartao.locator("[data-testid=add-button]").click({ timeout: 10000 });
+    await ok;
+    await campo.waitFor({ timeout: 10000 });
+  }
+  const max = Number(await campo.getAttribute("max")) || 0;
+  const alvo = max ? Math.min(quantidade, max) : quantidade;
+  if (Number(await campo.inputValue()) !== alvo) {
+    const ok = espera();
+    await campo.fill(String(alvo));
+    await campo.press("Tab");
+    if (!(await ok)) throw new Error("o BEES não confirmou a quantidade");
+  }
+  await esperar(800);
+  return { ficou: Number(await campo.inputValue()) || 0, max };
+}
+
+// O que está mesmo no carrinho, por produto. Se a página não abrir, devolve null.
+export async function lerCarrinho(page) {
+  await page.goto(SITE + "truck", { waitUntil: "domcontentloaded", timeout: 60000 });
+  const item = page.locator("[id^='cart_product_']");
+  for (let i = 0; i < 30 && !(await item.count()); i++) await esperar(500);
+  await esperar(2500);
+  // cada fornecedor é uma sanfona: abre as que estiverem fechadas
+  for (const b of await page.locator("button[aria-expanded=false]:has([data-testid=delivery-date-message])").all()) { await b.click({ timeout: 3000 }).catch(() => {}); await esperar(1500); }
+  if (!(await item.count())) return null;
+  return page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => ["/product/" + e.id.slice(13), Number((e.querySelector("[data-testid=product-picker-quantity] input") || {}).value) || 0])));
 }
