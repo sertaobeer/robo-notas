@@ -106,11 +106,11 @@ export async function travarFechamento(ctx) {
 export async function porNoCarrinho(page, texto, id, quantidade) {
   if (!(await buscar(page, texto)).some((c) => c.id === id)) throw new Error("o produto não apareceu de novo na busca");
   // a tela aparece antes de estar pronta: clicar cedo muda o número na tela, mas o BEES não recebe nada
-  await page.waitForLoadState("networkidle", { timeout: 12000 }).catch(() => {});
+  await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
   await esperar(1500);
   const cartao = page.locator("#plp_table_scroll_region > div").filter({ has: page.locator(`a[href^="${id}"]`) }).first();
   const campo = cartao.locator("[data-testid=input-quantity]"), lista = cartao.locator("[data-testid=quantity-dropdown]");
-  const espera = () => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: 8000 }).then((r) => r.ok()).catch(() => false);
+  const espera = (ms = 8000) => page.waitForResponse((r) => /cart-service/.test(r.url()) && r.request().method() !== "GET", { timeout: ms }).then((r) => r.ok()).catch(() => false);
   const mais = cartao.locator("[data-testid=add-button]"), canto = cartao.locator("[data-testid=plp-vendor-manufacturer-stack] + div");
   // já escolhido numa lista: aparece só o número com um "certo"; tocar nele abre a lista de novo
   if (!(await campo.count()) && !(await lista.count()) && !(await mais.count())) {
@@ -118,7 +118,7 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
     await canto.locator("button, [role=button], [data-testid]").first().click({ timeout: 10000 });
     await lista.waitFor({ timeout: 10000 });
   } else if (!(await campo.count()) && !(await lista.count())) {
-    const ok = espera();
+    const ok = espera(4000);
     await mais.click({ timeout: 10000 });
     const entrou = await ok;
     await campo.or(lista).first().waitFor({ timeout: 10000 });
