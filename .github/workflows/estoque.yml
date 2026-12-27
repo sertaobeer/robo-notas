@@ -1,9 +1,8 @@
 name: Estoque do Linx em valor
 
 on:
-  schedule:
-    # todo dia às 05:40 de Brasília, antes do robô do caixa (06:45) e com a loja fechada
-    - cron: "40 8 * * *"
+  # Sem horário aqui: o agendamento do GitHub atrasa horas. Quem chama este robô todo dia às 11h é o app Inventário
+  # (cron da Cloudflare, Worker inventario-sertao), pelo site da loja. Também roda pelo botão do site, do app ou à mão.
   workflow_dispatch:
     inputs:
       avisar:
