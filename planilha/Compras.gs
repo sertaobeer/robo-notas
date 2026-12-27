@@ -174,6 +174,41 @@ function sugestao_() {
     return { produto: String(r[0]), tipo: String(r[1]), estoque: numero_(r[3]), un: numero_(r[5]), cx: numero_(r[6]), aviso: String(r[8]) };
   }) };
 }
+// dados crus para o robô auditor refazer a conta por fora (só leitura)
+function auditar_() {
+  var ERRO = /^#(REF|N\/A|N\/D|NAME|NOME|VALUE|VALOR|DIV|NUM|NÚM|ERROR|ERRO|NULL|NULO)/i, erros = [];
+  var tabela = function (nome, ultimas) {
+    var aba = aba_(nome), fim = aba.getLastRow(), ini = Math.max(2, fim - ultimas + 1), larg = aba.getLastColumn();
+    var v = fim < 2 ? [] : aba.getRange(ini, 1, fim - ini + 1, larg).getDisplayValues();
+    v.forEach(function (r, i) { r.forEach(function (c, j) { if (ERRO.test(c) && erros.length < 50) erros.push([nome, aba.getRange(ini + i, j + 1).getA1Notation(), c]); }); });
+  };
+  var cru = function (nome, colQtd, colSem, soProduto) {
+    tabela(nome, 6000);
+    var l = ler_(nome, colQtd, colSem, soProduto);
+    var semanas = Object.keys(l.reduce(function (o, x) { if (x.ano) o[ordem_(x.ano, x.semana)] = 1; return o; }, {})).map(Number).sort(function (a, b) { return b - a; }).slice(0, SEMANAS + 1);
+    return l.filter(function (x) { return semanas.indexOf(ordem_(x.ano, x.semana)) >= 0; }).map(function (x) { return [x.produto, x.q, x.ano, x.semana, x.tipo]; });
+  };
+  var dp = aba_("de_para"), cP = coluna_(dp, "produto"), cU = coluna_(dp, "UNIDADES/CX");
+  tabela("de_para", 5000); tabela("crescimento", 50); tabela("sugestao_compras", 2000);
+  return {
+    pct: numero_(String(aba_("crescimento").getRange("A2").getValue()).replace("%", "")),
+    vendas: cru("base_vendas", "Quantidade Vendida", "SEMANA", true), estoque: cru("base_estoque", "Quant. Estoque", "Semana", false),
+    caixas: dp.getRange(2, 1, Math.max(1, dp.getLastRow() - 1), dp.getLastColumn()).getValues().map(function (r) { return [nome_(r[cP]), numero_(r[cU])]; }).filter(function (r) { return r[0]; }),
+    sugestao: sugestao_().itens, erros: erros,
+    apelidos: Object.keys(MESMO_PRODUTO).map(function (k) { return [k, MESMO_PRODUTO[k]]; })
+  };
+}
+// o resultado do robô auditor, na aba auditoria (só o robô escreve nela)
+function auditoria_(d) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), aba = ss.getSheetByName("auditoria") || ss.insertSheet("auditoria", ss.getNumSheets());
+  var linhas = [["Auditoria em " + d.quando, "", ""], ["conferência", "resultado", "detalhe"]].concat((d.linhas || []).map(function (l) { return [0, 1, 2].map(function (i) { return l[i] == null ? "" : String(l[i]); }); }));
+  aba.clearContents();
+  if (aba.getMaxRows() < linhas.length) aba.insertRowsAfter(aba.getMaxRows(), linhas.length - aba.getMaxRows());
+  aba.getRange(1, 1, linhas.length, 3).setNumberFormat("@").setValues(linhas);
+  aba.setFrozenRows(2);
+  return { linhas: linhas.length - 2 };
+}
+
 // o que entrou no carrinho e o que faltou, na aba carrinho_bees (só o robô escreve nela)
 function carrinho_(d) {
   var cab = ["produto", "caixas pedidas", "caixas no carrinho", "produto no BEES", "situação"];
@@ -193,7 +228,7 @@ function doPost(e) {
     if (!certa || !e || !e.parameter || e.parameter.chave !== certa) throw new Error("chave errada");
     trava.waitLock(30000);
     var d = JSON.parse(e.postData.contents);
-    saida = d.acao === "estado" ? estado_() : d.acao === "gravar" ? receber_(d) : d.acao === "sugestao" ? sugestao_() : d.acao === "carrinho" ? carrinho_(d) : { erro: "ação desconhecida" };
+    saida = d.acao === "estado" ? estado_() : d.acao === "gravar" ? receber_(d) : d.acao === "sugestao" ? sugestao_() : d.acao === "carrinho" ? carrinho_(d) : d.acao === "auditar" ? auditar_() : d.acao === "auditoria" ? auditoria_(d) : { erro: "ação desconhecida" };
     if (!saida.erro) saida.ok = true;
   } catch (x) {
     saida = { erro: String(x && x.message ? x.message : x) };
