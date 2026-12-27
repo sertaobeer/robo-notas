@@ -154,11 +154,23 @@ export async function porNoCarrinho(page, texto, id, quantidade) {
 // O que está mesmo no carrinho, por produto. Se a página não abrir, devolve null.
 export async function lerCarrinho(page) {
   await page.goto(SITE + "truck", { waitUntil: "domcontentloaded", timeout: 60000 });
-  const item = page.locator("[id^='cart_product_']");
-  for (let i = 0; i < 30 && !(await item.count()); i++) await esperar(500);
+  const lojas = page.locator("[id^=cart_] button:has([data-testid^=cart-header-])");
+  await lojas.first().waitFor({ timeout: 20000 }).catch(() => {});
   await esperar(2500);
-  // cada fornecedor é uma sanfona: abre as que estiverem fechadas
-  for (const b of await page.locator("[id^=cart_]:not(#cart_content):not(:has([id^=cart_product_])) button:has([data-testid^=cart-header-])").all()) { await b.click({ timeout: 5000 }).catch(() => {}); await esperar(1500); }
-  if (!(await item.count())) return null;
-  return page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => ["/product/" + e.id.slice(13), Number((e.querySelector("[data-testid=product-picker-quantity] input") || {}).value) || 0])));
+  const ler = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[id^='cart_product_']")].map((e) => {
+    const campo = e.querySelector("[data-testid=product-picker-quantity] input"), botao = e.querySelector("[data-testid=cart-item-quantity] button span");
+    return ["/product/" + e.id.slice(13), Number(campo ? campo.value : botao ? botao.textContent : 0) || 0];
+  })));
+  // cada fornecedor é uma sanfona, e abrir uma fecha a outra: lê a cada abertura
+  const tudo = await ler();
+  for (let i = 0, n = await lojas.count(); i < n; i++) {
+    const caixa = page.locator("[id^=cart_]:not(#cart_content)").filter({ has: page.locator("button:has([data-testid^=cart-header-])") }).nth(i);
+    if (!(await caixa.locator("[id^=cart_product_]").count())) {
+      await lojas.nth(i).click({ timeout: 5000 }).catch(() => {});
+      await caixa.locator("[id^=cart_product_]").first().waitFor({ timeout: 8000 }).catch(() => {});
+      await esperar(1200);
+    }
+    Object.assign(tudo, await ler());
+  }
+  return Object.keys(tudo).length ? tudo : null;
 }

@@ -1,4 +1,4 @@
-// TEMPORÁRIO: poucos itens, para conferir quantidade, limite e o que falta. Não fecha pedido.
+// TEMPORÁRIO: poucos itens, para conferir quantidade, limite e os dois fornecedores. Não fecha pedido.
 import { encherCarrinho, contagem, linhaPlanilha } from "./bees_carrinho.mjs";
 import { cifrar, tela } from "./bees.mjs";
 const it = (produto, un, cx) => ({ produto, un, cx, estoque: 0 });
