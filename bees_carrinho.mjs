@@ -5,13 +5,12 @@ import { entrarNoBees, semCookies, buscar, porNoCarrinho, lerCarrinho, travarFec
 import { buscas, escolher, foraDoBees } from "./bees_produtos.mjs";
 
 // itens: [{produto, un, cx, estoque}] → linhas [{produto, cx, pediu, ficou, bees, situacao, negativo}]
-export async function encherCarrinho(env, itens, aoFalhar) {
+export async function encherCarrinho(env, itens) {
   const b = await chromium.launch();
   try {
     const ctx = await b.newContext({ locale: "pt-BR", timezoneId: "America/Fortaleza", viewport: { width: 1366, height: 850 } });
     await travarFechamento(ctx);
     const page = await ctx.newPage();
-    if (aoFalhar && aoFalhar.pagina) aoFalhar.pagina(page);
     const r = await entrarNoBees(page, (env.BEES_USUARIO || "").trim(), env.BEES_SENHA || "");
     if (r !== "entrou") throw new Error({ codigo: "o BEES pediu código de verificação", captcha: "o BEES pediu captcha", recusado: "o BEES recusou o usuário ou a senha", "sem-segredo": "faltam os segredos BEES_USUARIO e BEES_SENHA" }[r] || "a tela depois da senha do BEES não é conhecida");
     await page.waitForTimeout(3000);
@@ -41,13 +40,11 @@ export async function encherCarrinho(env, itens, aoFalhar) {
     const feito = {};
     for (const l of linhas) {
       if (!l.id || feito[l.id]) continue;
-      for (let t = 1; t <= 2 && !feito[l.id]; t++) feito[l.id] = await porNoCarrinho(page, l.busca, l.id, soma[l.id]).catch(async (e) => { l.erro = String(e.message || e).split("\n")[0]; if (aoFalhar) await aoFalhar(page, l); return t === 2 ? { ficou: 0 } : null; });
+      for (let t = 1; t <= 2 && !feito[l.id]; t++) feito[l.id] = await porNoCarrinho(page, l.busca, l.id, soma[l.id]).catch((e) => { l.erro = String(e.message || e).split("\n")[0]; return t === 2 ? { ficou: 0 } : null; });
     }
 
     // 3) confere no próprio carrinho; vale o que estiver lá
     const real = await lerCarrinho(page);
-    if (aoFalhar) await aoFalhar(page, { produto: "carrinho", erro: JSON.stringify(real) });
-    for (const l of linhas) if (l.id) l.tela = feito[l.id].ficou;
     for (const l of linhas) {
       if (!l.id) continue;
       const tem = real ? real[l.id] || 0 : feito[l.id].ficou;
