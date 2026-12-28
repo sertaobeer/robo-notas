@@ -3,10 +3,14 @@
 import fs from "node:fs";
 import { planilha } from "./compras.mjs";
 import { encherCarrinho, contagem, linhaPlanilha } from "./bees_carrinho.mjs";
+import { avisarSite, codigoDoSite } from "./site.mjs";
 try {
   const { itens = [] } = await planilha(process.env, { acao: "sugestao" });
   if (!itens.length) throw new Error("a sugestão da planilha está vazia");
-  const r = await encherCarrinho(process.env, itens);
+  const r = await encherCarrinho(process.env, itens, {
+    andamento: (etapa, n, de) => avisarSite(process.env, { etapa, n, de }),
+    pedirCodigo: () => codigoDoSite(process.env),
+  });
   fs.writeFileSync("carrinho-feito.json", JSON.stringify(r)); // para o robô auditor; fica só na máquina desta rodada
   const quando = new Date().toLocaleString("pt-BR", { timeZone: "America/Fortaleza", dateStyle: "short", timeStyle: "short" });
   await planilha(process.env, { acao: "carrinho", quando, linhas: r.linhas.map(linhaPlanilha) });
@@ -14,6 +18,8 @@ try {
   if (r.outros) console.log(`ℹ️ ${r.outros} produto(s) que não são da sugestão já estavam no carrinho.`);
   if (!r.conferido) console.log("⚠️ Não consegui abrir o carrinho no fim para conferir.");
 } catch (e) {
-  console.log("⛔ O carrinho não foi terminado: " + String((e && e.message) || e).split("\n")[0].slice(0, 200));
+  const erro = String((e && e.message) || e).split("\n")[0].slice(0, 200);
+  console.log("⛔ O carrinho não foi terminado: " + erro);
+  fs.writeFileSync("carrinho-erro.json", JSON.stringify({ erro }));
   process.exit(1);
 }

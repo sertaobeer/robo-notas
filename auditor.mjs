@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { planilha } from "./compras.mjs";
+import { avisarSite } from "./site.mjs";
 
 const limpo = (s) => String(s || "").normalize("NFD").replace(/[^\x00-\x7f]/g, "").replace(/'/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 const perto = (a, b) => Math.abs(a - b) < 0.011;
@@ -98,6 +99,7 @@ async function abrirCarrinho(sessao) {
 }
 
 async function main() {
+  await avisarSite(process.env, { etapa: "auditor" });
   const abrir = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null);
   const d = await planilha(process.env, { acao: "auditar" }), lido = abrir("compras-lidas.json"), feito = abrir("carrinho-feito.json");
   const apelidos = Object.fromEntries((d.apelidos || []));
@@ -105,6 +107,7 @@ async function main() {
   if (feito) linhas.push(...auditarCarrinho(d.sugestao, feito, await abrirCarrinho(feito.sessao).catch(() => null)));
   else if (process.env.COM_CARRINHO === "sim") linhas.push(["Carrinho do BEES", "CONFERIR", "o robô do carrinho não terminou"]);
   const quando = new Date().toLocaleString("pt-BR", { timeZone: "America/Fortaleza", dateStyle: "short", timeStyle: "short" });
+  fs.writeFileSync("auditoria-feita.json", JSON.stringify(linhas)); // vai junto no resultado para o site
   await planilha(process.env, { acao: "auditoria", quando, linhas });
   for (const l of linhas) console.log(`  ${{ OK: "✅", AVISO: "ℹ️", LINK: "🔗" }[l[1]] || "⚠️"} ${l[0].replace(/ \(.*\)$/, "")}: ${l[1]}`);
   const ruins = linhas.filter((l) => /CONFER/.test(l[1])).length;
