@@ -63,6 +63,8 @@ export function montarResultado(feito, auditoria, lidas) {
   return {
     compra: a.ano ? `${a.ano}-${a.semana}-${a.tipo}` : "",
     tipo: a.tipo || 0,
+    de: a.de || "",
+    ate: a.ate || "",
     conferido: !!feito.conferido,
     outros: feito.outros || 0,
     itens: feito.linhas.map((l) => ({ nome: bonito(l.produto), un: l.un, cx: l.cx, pediu: l.pediu, ficou: l.ficou, unid: l.un === l.cx ? "un" : "cx", bees: l.bees, situacao: l.situacao, negativo: !!l.negativo })),
@@ -80,7 +82,7 @@ async function main([oque, etapa]) {
   if (oque === "etapa") return avisarSite(env, { etapa });
   const feito = ler("carrinho-feito.json");
   if (feito) return avisarSite(env, { etapa: "pronto", resultado: montarResultado(feito, ler("auditoria-feita.json"), ler("compras-lidas.json")) }, 5);
-  const erro = ler("carrinho-erro.json");
+  const erro = ler("compras-erro.json") || ler("carrinho-erro.json");
   const texto = erro ? erro.erro
     : env.PASSO_LINX === "failure" ? "outro robô ficou usando o Linx por mais de 15 minutos"
     : env.PASSO_PLANILHA === "failure" ? "não consegui ler o Linx ou preencher a planilha"

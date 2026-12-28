@@ -2600,6 +2600,13 @@ async function avisarFalhaCompras(e) {
   if ((env.AVISAR || "").trim() !== "sim" || !env.LEMBRETE_ID || (env.TENTATIVA && env.TENTATIVA !== env.TENTATIVAS)) return;
   await enviarWhatsApp(`🛒 *Compras na nuvem*\n❌ A planilha não foi preenchida: ${String((e && e.message) || e).slice(0, 250)}`, env.LEMBRETE_ID).catch(() => {});
 }
+// compra ou datas escolhidas no site que não servem: o motivo vai para o site, e tentar de novo não adianta (sai com 3)
+function escolhaErrada(e) {
+  if (!e || e.constructor.name !== "ErroEscolha") return false;
+  console.error("ERRO:", e.message);
+  fs.writeFileSync("compras-erro.json", JSON.stringify({ erro: e.message }));
+  return true;
+}
 let planoCompras = null; // MODO=compras: quais semanas ler no Linx
 async function main() {
   const modo = (env.MODO || "valer").trim();
@@ -2653,7 +2660,10 @@ async function main() {
       await enviarStatusSite("linx", false, String(e.message || e).slice(0, 250));
       if (env.LEMBRETE_ID) await enviarWhatsApp(`🧾 *Robô do caixa*\n❌ Não consegui ler o Linx: ${String(e.message || e).slice(0, 250)}`, env.LEMBRETE_ID).catch(() => {});
     }
-    if (modo === "compras") await avisarFalhaCompras(e);
+    if (modo === "compras") {
+      await avisarFalhaCompras(e);
+      if (escolhaErrada(e)) process.exit(3);
+    }
     if (modo === "valer" && env.LEMBRETE_ID && ultima) {
       await enviarWhatsApp(`⚠️ O robô de notas não conseguiu ler o Linx.\nErro: ${String(e.message || e).slice(0, 300)}`, env.LEMBRETE_ID).catch(() => {});
     }
@@ -2774,7 +2784,7 @@ async function main() {
   // compras na nuvem: vendas + estoque do Linx na planilha do Google, com a sugestão refeita. Não compra nada
   if (modo === "compras") {
     const { gravarNaPlanilha, mensagemCompras } = await import("./compras.mjs");
-    const g = await gravarNaPlanilha(env, planoCompras, r.compras.vendas, r.compras.estoque).catch(async (e) => { await avisarFalhaCompras(e); throw e; });
+    const g = await gravarNaPlanilha(env, planoCompras, r.compras.vendas, r.compras.estoque).catch(async (e) => { await avisarFalhaCompras(e); if (escolhaErrada(e)) process.exit(3); throw e; });
     for (const p of g.periodos) console.log(`  semana ${p.semana}, Compra ${p.tipo}: vendas ${p.vendas || "-"} · estoque ${p.estoque || "-"}`);
     console.log(`✅ Sugestão da Compra ${g.sugestao.tipo} refeita: ${g.sugestao.itens} produtos.`);
     // para o robô auditor comparar com a planilha; fica só na máquina desta rodada
