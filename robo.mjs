@@ -17,6 +17,9 @@ const env = process.env;
 // O Linx só aceita ser aberto pela página de entrada (index.htm). Abrir direto o Default.aspx manda para index_erro.htm.
 const LINX_URL = (env.LINX_URL || "http://sertaobeer.linxemporio.com.br/index.htm").replace(/Default\.aspx.*$/i, "index.htm");
 const LINX_BASE = LINX_URL.replace(/[^/]*$/, "");
+// v49: ENSAIO=sim lê o Linx de verdade, mas não manda nada para o site nem para o WhatsApp, e o log só mostra tempos e contagens
+const ENSAIO = (env.ENSAIO || "").trim() === "sim";
+const T_INICIO = Date.now();
 const ARQ_VISTAS = "vistas.json";
 const PASTA = "diagnostico";
  
@@ -1988,6 +1991,7 @@ export async function lerManifestacao() {
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => {
     nav.passo = nome;
+    if (ENSAIO) console.log(`  [${((Date.now() - T_INICIO) / 1000).toFixed(1)} s] ${String(nome).slice(0, 90)}`);
     const pular = CAIXA_RAPIDO && !/^0|erro|n[ãa]o |login/i.test(String(nome));
     passos.push({ nome, info, img: pular ? "" : await nav.foto().catch(() => "") });
   };
@@ -2734,6 +2738,10 @@ async function main() {
   }
   if (modo === "caixa") {
     const cx = r.caixa || { avisos: ["não li nada"] };
+    if (ENSAIO) {
+      console.log(`ENSAIO ${cx.dia}: movimento ${cx.movimento ? "sim" : "não"} · formas ${Object.keys((cx.movimento || {}).formas || {}).length} · sangrias ${(cx.sangrias || []).length} · vendas ${((cx.pagamentos || {}).vendas || []).length} · avisos ${(cx.avisos || []).length} · total ${((Date.now() - T_INICIO) / 1000).toFixed(1)} s`);
+      return;
+    }
     const L = [`🧾 *Robô do caixa · turno de ${ddmmaaaa(cx.dia || diaDoCaixa())}*`];
     let ok = false;
     try {

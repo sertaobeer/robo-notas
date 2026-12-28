@@ -18,5 +18,9 @@ jobs:
       - uses: actions/cache@v4
         with: { path: ~/.cache/ms-playwright, key: playwright-1.49.1-ubuntu-24.04 }
       - run: npm install --no-save playwright@1.49.1 && npx playwright install --with-deps chromium
+      - run: |
+          node robo.mjs || true
+          node robo.mjs || true
+        env: { MODO: caixa, ENSAIO: "sim", DIA_CAIXA: "2026-12-27", LINX_USUARIO: "${{ secrets.LINX_USUARIO }}", LINX_SENHA: "${{ secrets.LINX_SENHA }}" }
       - run: node teste_login.mjs
         env: { ALVO: "http://sertaobeer.linxemporio.com.br/index.htm" }
