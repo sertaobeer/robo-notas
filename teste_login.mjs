@@ -18,14 +18,14 @@ async function uma(b, n, jeito) {
   await p.goto(URL, { waitUntil: jeito === "rapido" ? "commit" : "load", timeout: 60000 }).catch((e) => console.log("goto", String(e).split("\n")[0]));
   const tLoad = s();
   let ok = false;
-  while (Date.now() - t0 < 50000 && !(ok = await temSenha(ctx))) await esperar(250);
+  while (Date.now() - t0 < 150000 && !(ok = await temSenha(ctx))) await esperar(250);
   console.log(`#${n} ${jeito} senha=${ok} em ${s()}s (load ${tLoad}s) quadros=${ctx.pages().map((x) => x.frames().map((f) => curto(f.url())).join(" | ")).join(" || ")}`);
   if (lentos.length) console.log("   lentos/falhas:", lentos.slice(0, 10).join(" ; "));
-  if (pend.size) console.log("   pendentes:", [...pend.keys()].slice(0, 8).map((r) => curto(r.url())).join(" ; "));
+  if (pend.size) console.log("   pendentes:", [...pend].slice(0, 12).map(([r, t]) => ((Date.now() - t) / 1000).toFixed(1) + "s " + curto(r.url())).join(" ; "));
   if (erros.length) console.log("   erros:", erros.join(" ; "));
   if (!ok) for (const f of p.frames()) console.log("   texto:", curto(f.url()), JSON.stringify(await f.evaluate(() => [document.readyState, (document.body?.innerText || "").replace(/\s+/g, " ").slice(0, 150), (document.body?.innerHTML || "").length]).catch((e) => String(e).slice(0, 80))));
   await ctx.close();
 }
 const b = await chromium.launch();
-for (let i = 1; i <= 8; i++) await uma(b, i, i % 2 ? "normal" : "rapido");
+for (let i = 1; i <= 2; i++) await uma(b, i, i % 2 ? "normal" : "rapido");
 await b.close();
