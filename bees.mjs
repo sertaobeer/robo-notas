@@ -68,6 +68,22 @@ export async function entrarNoBees(page, usuario, senha, fotos = []) {
   return "nao-sei";
 }
 
+// O código que o BEES mandou e o Tálisson digitou no site. Uma tentativa só.
+export async function digitarCodigo(page, codigo) {
+  const campo = page.locator("input:visible:not([type=password]):not([type=checkbox]):not([type=radio]):not([type=hidden])").first();
+  await campo.click({ timeout: 15000 });
+  await page.keyboard.type(codigo, { delay: 80 }); // serve para um campo só ou um por número
+  const ir = page.getByRole("button", { name: /verificar|confirmar|continuar|enviar c[óo]digo$|entrar/i }).first();
+  await ir.click({ timeout: 5000 }).catch(() => page.keyboard.press("Enter"));
+  let s = "";
+  for (let i = 0; i < 30; i++) {
+    await esperar(2000);
+    s = await situacao(page);
+    if (s && s !== "codigo") return s;
+  }
+  return s || "nao-sei";
+}
+
 // Recusa os cookies opcionais; o aviso cobre os botões de baixo.
 export async function semCookies(page) {
   await page.locator("#onetrust-reject-all-handler").click({ timeout: 4000 }).catch(() => {});

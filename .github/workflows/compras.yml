@@ -38,6 +38,13 @@ jobs:
         with:
           node-version: 20
 
+      - name: Avisar o site que começou
+        env:
+          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs etapa preparo
+
       - name: Guardar o navegador para as próximas vezes
         uses: actions/cache@v4
         with:
@@ -50,6 +57,7 @@ jobs:
           npx playwright install --with-deps chromium
 
       - name: Esperar os outros robôs saírem do Linx
+        id: linx
         # o Linx pode derrubar quem já está logado com o mesmo usuário; espera até 15 min
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,6 +75,13 @@ jobs:
           done
           echo "Os outros robôs não saíram do Linx em 15 min. Rode de novo mais tarde."
           exit 1
+
+      - name: Avisar o site que está no Linx
+        env:
+          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs etapa linx
 
       - name: Ler vendas e estoque no Linx e preencher a planilha
         id: planilha
@@ -95,6 +110,9 @@ jobs:
           PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
           BEES_USUARIO: ${{ secrets.BEES_USUARIO }}
           BEES_SENHA: ${{ secrets.BEES_SENHA }}
+          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node carrinho.mjs
 
       - name: Robô auditor (confere a planilha e o carrinho, não muda nada)
@@ -102,4 +120,17 @@ jobs:
         env:
           PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
           COM_CARRINHO: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho || 'nao' }}
+          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node auditor.mjs
+
+      - name: Mandar o resultado para o site
+        if: ${{ always() }}
+        env:
+          PASSO_LINX: ${{ steps.linx.outcome }}
+          PASSO_PLANILHA: ${{ steps.planilha.outcome }}
+          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs fim
