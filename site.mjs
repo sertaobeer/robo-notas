@@ -43,7 +43,7 @@ export async function codigoDoSite(env, espera = 8 * 60000, passo = 5000) {
 // O % da aba "crescimento" da planilha, para o medidor da tela "Fazer compras" (só lê; o número não vai para o log)
 export async function mandarCrescimento(env) {
   const { pct } = await planilha(env, { acao: "auditar" });
-  if (typeof pct !== "number" || !(pct >= 0 && pct <= 300)) throw new Error("o % da aba crescimento não é um número de 0 a 300");
+  if (typeof pct !== "number" || !(pct >= -90 && pct <= 300)) throw new Error("o % da aba crescimento não é um número de -90 a 300");
   await chamar(env, "POST", "/api/robo/compras/crescimento", { cresc: pct });
   console.log("  crescimento da planilha mandado ao site");
 }
