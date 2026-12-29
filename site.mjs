@@ -3,6 +3,7 @@
 // O log é público: aqui não se escreve produto, quantidade nem endereço.
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { planilha } from "./compras.mjs";
 
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 const ligado = (env) => env.SITE_COMPRAS === "sim" && !!env.SITE_URL && !!env.ROBO_TOKEN;
@@ -37,6 +38,14 @@ export async function codigoDoSite(env, espera = 8 * 60000, passo = 5000) {
     if (r && r.codigo) return String(r.codigo);
   }
   return "";
+}
+
+// O % da aba "crescimento" da planilha, para o medidor da tela "Fazer compras" (só lê; o número não vai para o log)
+export async function mandarCrescimento(env) {
+  const { pct } = await planilha(env, { acao: "auditar" });
+  if (typeof pct !== "number" || !(pct >= 0 && pct <= 300)) throw new Error("o % da aba crescimento não é um número de 0 a 300");
+  await chamar(env, "POST", "/api/robo/compras/crescimento", { cresc: pct });
+  console.log("  crescimento da planilha mandado ao site");
 }
 
 // ---------- nomes e lista dos fornecedores
@@ -80,6 +89,7 @@ const ler = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : 
 async function main([oque, etapa]) {
   const env = process.env;
   if (oque === "etapa") return avisarSite(env, { etapa });
+  if (oque === "crescimento") return mandarCrescimento(env);
   const feito = ler("carrinho-feito.json");
   if (feito) return avisarSite(env, { etapa: "pronto", resultado: montarResultado(feito, ler("auditoria-feita.json"), ler("compras-lidas.json")) }, 5);
   const erro = ler("compras-erro.json") || ler("carrinho-erro.json");
@@ -89,4 +99,4 @@ async function main([oque, etapa]) {
     : env.PASSO_PLANILHA === "success" ? "o robô parou enquanto montava o carrinho" : "o robô parou antes de começar";
   return avisarSite(env, { etapa: "erro", erro: texto, planilha: env.PASSO_PLANILHA === "success" }, 5);
 }
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2)).catch((e) => console.log("  aviso ao site não saiu: " + String(e.message || e).slice(0, 80)));
+if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2)).catch((e) => { console.log("  aviso ao site não saiu: " + String(e.message || e).slice(0, 80)); if (process.argv[2] === "crescimento") process.exitCode = 1; });

@@ -122,6 +122,15 @@ jobs:
           done
           exit 1
 
+      - name: Mandar ao site o crescimento da planilha
+        if: ${{ !cancelled() && steps.planilha.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs crescimento
+
       - name: Pôr a sugestão no carrinho do BEES (não fecha o pedido)
         # só quando alguém manda rodar; no horário automático fica só a planilha
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao'

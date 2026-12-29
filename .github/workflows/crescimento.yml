@@ -1,0 +1,29 @@
+name: Ler o crescimento da planilha de compras
+
+# O site chama quando o administrador abre "Fazer compras": o medidor da semana usa o mesmo % da aba "crescimento".
+# Só lê a planilha. Não abre o Linx nem o BEES.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robo-crescimento
+  cancel-in-progress: false
+
+jobs:
+  crescimento:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Ler o % e mandar ao site
+        env:
+          PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs crescimento
