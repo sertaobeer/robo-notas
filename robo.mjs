@@ -733,8 +733,8 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       if (chave && fs.existsSync(path.join("xml_grupo", chave + ".xml"))) {
         const x = fs.readFileSync(path.join("xml_grupo", chave + ".xml"), "utf8");
         for (const m of x.matchAll(/<det nItem="(\d+)">([\s\S]*?)<\/det>/g)) {
-          const e = (/<cEAN>(\d{8,14})<\/cEAN>/.exec(m[2]) || /<cEANTrib>(\d{8,14})<\/cEANTrib>/.exec(m[2]) || [])[1];
-          if (e) eanXml[m[1]] = e;
+          const e = codigosDoItem(m[2]);
+          if (e.length) eanXml[m[1]] = e;
         }
       }
     } catch (eX) { /* segue sem o XML */ }
@@ -744,17 +744,24 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
     let mudou = false;
     for (const it of suspeitos) {
       // EAN da nota: do XML, ou o número no começo da linha da tela ("7891991308915 - BEATS PINK...")
-      let ean = eanXml[String(it.k)] || "";
+      const codigos = eanXml[String(it.k)] || [];
+      let ean = codigos[0] || "";
       if (!ean) ean = await fr.evaluate((k) => { const e = document.getElementById("txtImpNFeProdCodEan_" + k); const tr = e && e.closest("tr"); const m = tr && /\b(\d{8,14})\s*-/.exec(tr.innerText || ""); return m ? m[1] : ""; }, it.k).catch(() => "");
       if (!ean || ean === it.codigo) continue;
       const campo = fr.locator("#txtImpNFeProdCodEan_" + it.k);
-      await campo.click({ clickCount: 3 }).catch(() => {});
-      await campo.press("Control+A").catch(() => {});
-      await campo.pressSequentially(ean, { delay: 30 }).catch(() => {});
-      await campo.press("Tab").catch(() => {});
-      await esperar(2500);
-      await fecharAvisos(nav).catch(() => {});
-      const novo = await fr.evaluate((k) => ({ cod: (document.getElementById("hidImpNFeProdCod_" + k) || {}).value || "", dsc: (document.getElementById("hidImpNFeProdDsc_" + k) || {}).value || "" }), it.k).catch(() => ({}));
+      // a nota da Ambev traz 2 códigos: o da caixa (cEAN) e o da unidade (cEANTrib); no Linx costuma estar o da unidade
+      const tentar = it.prodCod ? [ean] : [ean, ...codigos.filter((c) => c !== ean)];
+      let novo = {};
+      for (const c of tentar) {
+        await campo.click({ clickCount: 3 }).catch(() => {});
+        await campo.press("Control+A").catch(() => {});
+        await campo.pressSequentially(c, { delay: 30 }).catch(() => {});
+        await campo.press("Tab").catch(() => {});
+        await esperar(2500);
+        await fecharAvisos(nav).catch(() => {});
+        novo = await fr.evaluate((k) => ({ cod: (document.getElementById("hidImpNFeProdCod_" + k) || {}).value || "", dsc: (document.getElementById("hidImpNFeProdDsc_" + k) || {}).value || "" }), it.k).catch(() => ({}));
+        if (novo.cod && novo.cod !== it.prodCod) { ean = c; break; }
+      }
       if (novo.cod && novo.cod !== it.prodCod) {
         mudou = true;
         res.avisos.push(`Associação corrigida sozinho: "${it.desc}" → ${novo.dsc} (pelo código de barras ${ean}).`);
@@ -777,7 +784,7 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
             res.avisos.push(`Associação feita sozinho PELO NOME: "${it.desc}" → ${n2.dsc} (código ${achadoNome.cod}). Confira no Linx.`);
           }
         }
-        if (!ok) res.avisos.push(`Não achei no Linx produto com o código de barras ${ean} ("${it.desc}")${achadoNome && achadoNome.motivo ? " nem pelo nome (" + achadoNome.motivo + ")" : ""}: cadastre ou associe à mão.`);
+        if (!ok) res.avisos.push(`Não achei no Linx produto com o código de barras ${tentar.join(" nem ")} ("${it.desc}")${achadoNome && achadoNome.motivo ? " nem pelo nome (" + achadoNome.motivo + ")" : ""}: cadastre ou associe à mão.`);
       }
     }
     if (mudou) {
@@ -1864,6 +1871,11 @@ async function carregarProdutosLinx(nav, foto) {
   if (itens.length < 20) { _produtosLinx = []; return; }
   _produtosLinx = itens;
   try { fs.mkdirSync("dados", { recursive: true }); fs.writeFileSync(ARQ_PROD_LINX, JSON.stringify({ quando: new Date().toISOString(), itens })); } catch { /* ok */ }
+}
+// códigos de barras de um item do XML, sem repetir: o da embalagem comprada (cEAN) e o da unidade (cEANTrib)
+function codigosDoItem(det) {
+  const cods = [/<cEAN>(\d{8,14})<\/cEAN>/, /<cEANTrib>(\d{8,14})<\/cEANTrib>/].map((r) => (r.exec(det) || [])[1]).filter(Boolean);
+  return [...new Set(cods)];
 }
 function nomeChave(s) {
   let t = String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
