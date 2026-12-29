@@ -728,13 +728,17 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
   // AUTOCORREÇÃO da associação: item sem produto, ou 2 itens diferentes da nota no MESMO produto do Linx →
   // procura no Linx o produto pelo código de barras (EAN) que está na própria nota e associa sozinho.
   {
-    const eanXml = {};
+    const eanXml = {}, medidas = {};
+    // associações ensinadas pela loja: código da caixa na nota → código da unidade no Linx, com o fator (associacoes.json)
+    let ensinadas = {};
+    try { ensinadas = JSON.parse(fs.readFileSync("associacoes.json", "utf8")); } catch (eA) { /* sem o arquivo: segue como antes */ }
     try {
       if (chave && fs.existsSync(path.join("xml_grupo", chave + ".xml"))) {
         const x = fs.readFileSync(path.join("xml_grupo", chave + ".xml"), "utf8");
         for (const m of x.matchAll(/<det nItem="(\d+)">([\s\S]*?)<\/det>/g)) {
           const e = codigosDoItem(m[2]);
           if (e.length) eanXml[m[1]] = e;
+          medidas[m[1]] = medidasDoItem(m[2]);
         }
       }
     } catch (eX) { /* segue sem o XML */ }
@@ -750,7 +754,8 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       if (!ean || ean === it.codigo) continue;
       const campo = fr.locator("#txtImpNFeProdCodEan_" + it.k);
       // a nota da Ambev traz 2 códigos: o da caixa (cEAN) e o da unidade (cEANTrib); no Linx costuma estar o da unidade
-      const tentar = it.prodCod ? [ean] : [ean, ...codigos.filter((c) => c !== ean)];
+      const ensinada = it.prodCod ? null : ensinadas[ean] || null;
+      const tentar = it.prodCod ? [ean] : [...new Set([...(ensinada ? [ensinada.produto] : []), ean, ...codigos])];
       let novo = {};
       for (const c of tentar) {
         await campo.click({ clickCount: 3 }).catch(() => {});
@@ -765,6 +770,10 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       if (novo.cod && novo.cod !== it.prodCod) {
         mudou = true;
         res.avisos.push(`Associação corrigida sozinho: "${it.desc}" → ${novo.dsc} (pelo código de barras ${ean}).`);
+        if (ensinada && ean === ensinada.produto) {
+          const motivo = await preencherEmbalagem(fr, it.k, ensinada, medidas[String(it.k)]);
+          if (motivo) { res.travas.push(`Não preenchi a caixa com ${ensinada.fator} em "${it.desc}": ${motivo}`); mudou = false; break; }
+        }
       } else {
         // v46j: o código de barras da nota não existe no Linx → procura pelo NOME na lista de produtos do Linx
         // (planilha Posição de Estoque enviada no site) e digita o código do produto achado. Só associa se for 1 produto só,
@@ -793,6 +802,12 @@ async function lancarNota(nav, foto, numeroAlvo, gravar, dataEntrada, chave = ""
       await esperar(3000);
       await fecharAvisos(nav).catch(() => {});
       itens = await lerItens();
+      for (const it of itens.out) {
+        const ens = ensinadas[(eanXml[String(it.k)] || [])[0]];
+        if (!ens) continue;
+        console.log(`  associação ensinada depois de salvar: ${it.prodDsc} · ${it.unidNome} · fator ${it.fator}`);
+        if ((parseFloat(String(it.fator || "0").replace(",", ".")) || 0) !== ens.fator) res.travas.push(`Fator ${it.fator} em "${it.desc}", mas a caixa tem ${ens.fator}`);
+      }
     }
   }
   res.itens = itens.out;
@@ -1876,6 +1891,46 @@ async function carregarProdutosLinx(nav, foto) {
 function codigosDoItem(det) {
   const cods = [/<cEAN>(\d{8,14})<\/cEAN>/, /<cEANTrib>(\d{8,14})<\/cEANTrib>/].map((r) => (r.exec(det) || [])[1]).filter(Boolean);
   return [...new Set(cods)];
+}
+// quantidade e unidade do item no XML: compra (qCom/uCom) e unidade (qTrib/uTrib)
+function medidasDoItem(det) {
+  const v = (t) => (new RegExp(`<${t}>([^<]*)</${t}>`).exec(det) || [])[1] || "";
+  return { uCom: v("uCom").trim(), qCom: parseFloat(v("qCom")) || 0, uTrib: v("uTrib").trim(), qTrib: parseFloat(v("qTrib")) || 0 };
+}
+// escolhe a unidade de compra (caixa) e o fator de uma associação ensinada. Devolve "" se ficou certo, ou o motivo de não ter ficado.
+async function preencherEmbalagem(fr, k, ens, med) {
+  const m = med || {};
+  console.log(`  embalagem do item ${k}: nota ${m.qCom} ${m.uCom} = ${m.qTrib} ${m.uTrib}`);
+  // só confia no fator se a nota cobra por caixa; se ela diz quantas unidades são, a conta tem de bater
+  if (!/^(CX|CAIXA|FD|FARDO|PC|PCT|PACOTE|PACK)/i.test(m.uCom || "")) return `a nota não cobra por caixa (unidade "${m.uCom || "?"}")`;
+  const razao = m.qCom && m.qTrib ? m.qTrib / m.qCom : 0;
+  if (razao > 1 && Math.abs(razao - ens.fator) > 0.001) return `pela nota são ${razao} unidades por caixa, não ${ens.fator}`;
+  const ler = () => fr.evaluate((k) => {
+    const e = document.getElementById("cmbImpNFeUnidCodCompra_" + k), f = document.getElementById("txtImpNFeFtrCon_" + k);
+    return { ops: e ? [...e.options].map((o) => o.text.trim()) : [], unid: e && e.selectedIndex >= 0 ? e.options[e.selectedIndex].text.trim() : "", fator: f ? f.value : "", travado: !f || f.disabled || f.readOnly };
+  }, k).catch(() => ({ ops: [], unid: "", fator: "", travado: true }));
+  const ehCaixa = (t) => /^(CX|CAIXA)\b/i.test(t) || /-\s*(CX|CAIXA)\b/i.test(t);
+  const num = (x) => parseFloat(String(x || "").replace(",", ".")) || 0;
+  let a = await ler();
+  console.log(`  no Linx: unidade "${a.unid}" fator ${a.fator} · opções: ${a.ops.slice(0, 40).join(" | ")}`);
+  if (!ehCaixa(a.unid)) {
+    const op = a.ops.find(ehCaixa);
+    if (!op) return "o Linx não tem a unidade caixa na lista";
+    await comboLinx(fr, "#cmbImpNFeUnidCodCompra_" + k, op, 6);
+    a = await ler();
+  }
+  if (num(a.fator) !== ens.fator && !a.travado) {
+    const c = fr.locator("#txtImpNFeFtrCon_" + k);
+    await c.click({ clickCount: 3 }).catch(() => {});
+    await c.press("Control+A").catch(() => {});
+    await c.pressSequentially(String(ens.fator), { delay: 30 }).catch(() => {});
+    await c.press("Tab").catch(() => {});
+    await esperar(1500);
+    a = await ler();
+  }
+  console.log(`  ficou: unidade "${a.unid}" fator ${a.fator}`);
+  if (!ehCaixa(a.unid) || num(a.fator) !== ens.fator) return `ficou unidade "${a.unid}" com fator ${a.fator}`;
+  return "";
 }
 function nomeChave(s) {
   let t = String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
