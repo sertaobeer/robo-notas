@@ -564,11 +564,19 @@ async function ligarPedidos() {
   console.log(`${pedidos.length} pedido(s) no Zé: ${pedidos.map((p) => `${quer(p) ? "ligar" : "desligar"} ${p.nome}`).join(" | ")}`);
   let res = {}, erro = "";
   try {
-    const porId = new Map((await zeColetaApi()).map((z) => [String(z.id), z]));
+    const lista = await zeColetaApi();
+    const porId = new Map(lista.map((z) => [String(z.id), z]));
+    // o nome que a pessoa copiou do Zé e colou no site: vale o produto com o nome igualzinho, se for um só; o site guarda o código
+    const igual = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+    for (const p of pedidos) for (const a of p.alvos) if (a.porNome && !a.id) {
+      const l = lista.filter((z) => igual(z.nome) === igual(a.nome));
+      if (l.length === 1) { a.id = String(l[0].id); p.achou = [{ id: a.id, nome: l[0].nome }]; }
+      else { a.id = "nome:" + a.nome; if (l.length) res[a.id] = "erro: tem mais de um produto com esse nome no Zé"; }
+    }
     const alvos = new Map();
     for (const a of pedidos.flatMap((p) => p.alvos.map((x) => ({ ...x, quer: quer(p) })))) {
       const z = porId.get(String(a.id));
-      if (!z) res[a.id] = "erro: não achei o produto na lista do Zé";
+      if (!z) res[a.id] = res[a.id] || "erro: não encontrei o produto no Zé";
       else if (z.ativo === a.quer) res[a.id] = "já estava " + (a.quer ? "ligado" : "desligado");
       else alvos.set(String(a.id), { ...z, quer: a.quer });
     }
@@ -580,7 +588,7 @@ async function ligarPedidos() {
   const itens = pedidos.map((p) => {
     const rs = p.alvos.map((a) => ({ nome: a.nome, r: res[a.id] || erro || "erro: não tentei" }));
     const ruins = rs.filter((x) => /^erro/.test(x.r));
-    return { id: p.id, ok: !ruins.length, res: ruins.length ? (rs.length > 1 ? "erro: " + ruins.map((x) => `${x.nome}: ${x.r.replace(/^erro: /, "")}`).join("; ") : ruins[0].r) : (rs.find((x) => /^(des)?ligado/.test(x.r)) || rs[0]).r };
+    return { id: p.id, ...(p.achou ? { achou: p.achou } : {}), ok: !ruins.length, res: ruins.length ? (rs.length > 1 ? "erro: " + ruins.map((x) => `${x.nome}: ${x.r.replace(/^erro: /, "")}`).join("; ") : ruins[0].r) : (rs.find((x) => /^(des)?ligado/.test(x.r)) || rs[0]).r };
   });
   await siteJson("POST", "/api/robo/ligar", { itens });
   console.log(itens.map((x) => `${x.id}: ${x.res}`).join("\n"));
