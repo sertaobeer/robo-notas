@@ -442,6 +442,7 @@ const gelarTemTrabalho = (gel) => !!gel && gel.itens.some((x) => !x.ze && !x.ifo
 // liga no Zé (entra de novo, vai na página onde o produto está e clica no interruptor se estiver desligado)
 async function zeLigar(browser, alvos) {
   const res = {};
+  let cliques = 0;
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
   try {
@@ -475,6 +476,7 @@ async function zeLigar(browser, alvos) {
           if (st !== false) { res[a.id] = "erro: não consegui ler se está ligado (não cliquei)"; continue; } // nunca clica no escuro: poderia DESLIGAR
           const t = page.locator(`[data-testid="product-availability-toggle-${a.id}"]`);
           await t.scrollIntoViewIfNeeded().catch(() => {});
+          if (cliques++) await esp(5000); // vários de uma vez ("Ativar todos"): um por vez, com pausa entre eles
           await t.click();
           await esp(2500);
           // se o Zé pedir confirmação, confirma
