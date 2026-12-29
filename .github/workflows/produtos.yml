@@ -1,18 +1,28 @@
 name: Robô dos produtos - Zé e iFood (só lê e avisa)
+
+# O site chama uma vez por semana, quando o administrador abre "Fazer compras". Só lê o histórico de pedidos do Zé.
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ensaio-faturamento
+  cancel-in-progress: false
+
 jobs:
-  sonda:
+  faturamento:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - env:
+      - name: Ler o Zé e mandar ao site
+        env:
+          SO_LER: "sim"
           ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
           ZE_SENHA: ${{ secrets.ZE_SENHA }}
-        run: node sonda.mjs
+        run: node faturamento.mjs

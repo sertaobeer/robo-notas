@@ -1,0 +1,29 @@
+name: Ler o faturamento do Zé para o crescimento sugerido
+
+# O site chama uma vez por semana, quando o administrador abre "Fazer compras". Só lê o histórico de pedidos do Zé.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robo-faturamento
+  cancel-in-progress: false
+
+jobs:
+  faturamento:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Ler o Zé e mandar ao site
+        env:
+          ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
+          ZE_SENHA: ${{ secrets.ZE_SENHA }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node faturamento.mjs
