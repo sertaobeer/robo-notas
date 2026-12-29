@@ -8,6 +8,7 @@
 // Segredos (Settings → Secrets and variables → Actions): LINX_USUARIO, LINX_SENHA, API_URL, API_TOKEN, DESTINO_ID, LEMBRETE_ID
 // Modo (variável MODO): diagnostico (não envia nada, só gera os prints) · testar (envia só para o LEMBRETE_ID) · valer (envia no grupo e grava)
  
+import { ligarCache } from "./linx_cache.mjs";
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
@@ -1987,6 +1988,7 @@ export async function lerManifestacao() {
     userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     ignoreHTTPSErrors: true,
   });
+  const guardados = await ligarCache(context); // v50: tela de login do Linx guardada em disco
   const page = await context.newPage();
   const nav = new Navegador(context, page);
   const foto = async (nome, info) => {
@@ -2007,7 +2009,8 @@ export async function lerManifestacao() {
       temLogin = await nav.janelaComSenha();
       if (temLogin) break;
       // às vezes a tela de login (que vem de front.linxemporio.com.br) não carrega: recomeça pela entrada do Linx
-      if (i === 60 || i === 120) {
+      // v50: com arquivo ainda baixando NÃO recomeça (recomeçar jogava o download fora e dobrava a espera)
+      if ((i === 60 && !guardados.baixando) || i === 120) {
         await foto(`0a. Login não carregou em ${i / 2} s – tentando de novo`);
         for (const p of context.pages().slice(1)) await p.close().catch(() => {});
         nav.page = context.pages()[0];
@@ -2032,6 +2035,7 @@ export async function lerManifestacao() {
       }
       await esperar(500);
     }
+    console.log(`  tela de login: ${temLogin ? "abriu" : "não abriu"} em ${((Date.now() - T_INICIO) / 1000).toFixed(1)} s · guardados ${guardados.doDisco} · baixados ${guardados.baixados} · falhas ${guardados.falhas}`);
     if (!temLogin) {
       const janelas = await nav.salvarPaginas("login");
       await foto("0b. Tela depois de esperar 90 s", JSON.stringify({ ...(await nav.estado()), janelas, abertas: context.pages().map((p) => (p.isClosed() ? "fechada" : p.url())) }, null, 1));
@@ -2740,6 +2744,11 @@ async function main() {
     const cx = r.caixa || { avisos: ["não li nada"] };
     if (ENSAIO) {
       console.log(`ENSAIO ${cx.dia}: movimento ${cx.movimento ? "sim" : "não"} · formas ${Object.keys((cx.movimento || {}).formas || {}).length} · sangrias ${(cx.sangrias || []).length} · vendas ${((cx.pagamentos || {}).vendas || []).length} · avisos ${(cx.avisos || []).length} · total ${((Date.now() - T_INICIO) / 1000).toFixed(1)} s`);
+      // confere sem mostrar valor: a soma venda a venda bate com o fechamento, forma por forma?
+      const m = cx.movimento || {}, soma = {};
+      for (const v of (cx.pagamentos || {}).vendas || []) if (!v.ve || v.ve === cx.dia) soma[v.f] = (soma[v.f] || 0) + v.v;
+      const f2 = { ...(m.formas || {}), ze: m.ze };
+      console.log("  venda a venda × fechamento:", Object.keys({ ...f2, ...soma }).map((k) => `${k}: ${Math.abs((f2[k] || 0) - (soma[k] || 0)) < 0.05 ? "bate" : "NÃO bate"}`).join(" · "));
       return;
     }
     const L = [`🧾 *Robô do caixa · turno de ${ddmmaaaa(cx.dia || diaDoCaixa())}*`];
