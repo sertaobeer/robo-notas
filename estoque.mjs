@@ -223,7 +223,7 @@ export async function enviarEstoqueAoSite(e, env) {
   const r = await fetch(url + "/api/robo/estoque", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-    body: JSON.stringify({ quando: e.quando, status: e.status, totais: e.totais, itens: e.itens.map((x) => [x.cod, x.nome, x.q, x.artigo]) }),
+    body: JSON.stringify({ quando: e.quando, status: e.status, totais: e.totais, itens: e.itens.map((x) => [x.cod, x.nome, x.q, x.venda, x.artigo]) }),
   });
   const j = await r.json().catch(() => ({}));
   if (r.ok) return { ok: true };
