@@ -1,5 +1,5 @@
 // Faturamento do Zé por dia, para o "crescimento sugerido" do medidor da tela "Fazer compras".
-// Lê três períodos: o mesmo mês do ano passado, as 4 últimas semanas e as mesmas 4 semanas do ano passado.
+// Lê as 4 últimas semanas e, no ano passado, as mesmas 4 semanas mais as 2 seguintes (esta e a que vem).
 // Só lê o histórico de pedidos (a mesma consulta do portal). O log é público: aqui não se escreve valor nem quantidade de pedidos.
 import { pathToFileURL } from "node:url";
 
@@ -8,12 +8,9 @@ const HIST = "query sellerOrderHistory($pagination: PaginationInput! $period: Pe
 const mais = (dia, n) => new Date(Date.parse(dia + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const faixa = (de, ate) => { const l = []; for (let d = de; d <= ate; d = mais(d, 1)) l.push(d); return l; };
 
-// segunda = começo da semana de compras. O mês é o do domingo, porque a compra é para os dias que vêm.
+// segunda = começo da semana de compras. 364 dias = 52 semanas certas: compara segunda com segunda.
 export function diasQuePrecisa(segunda) {
-  const dom = mais(segunda, 6), mes = Number(dom.slice(0, 4)) - 1 + dom.slice(4, 7);
-  const fimMes = new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5)), 0)).toISOString().slice(0, 10);
-  // 364 dias = 52 semanas certas: compara segunda com segunda
-  return [...new Set([...faixa(mes + "-01", fimMes), ...faixa(mais(segunda, -28), mais(segunda, -1)), ...faixa(mais(segunda, -392), mais(segunda, -365))])];
+  return [...faixa(mais(segunda, -28), mais(segunda, -1)), ...faixa(mais(segunda, -392), mais(segunda, -351))];
 }
 export function segundaDeHoje(agora = Date.now()) {
   const hoje = new Date(agora - 3 * 36e5).toISOString().slice(0, 10);

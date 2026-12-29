@@ -89,6 +89,14 @@ const ler = (f) => (fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : 
 async function main([oque, etapa]) {
   const env = process.env;
   if (oque === "etapa") return avisarSite(env, { etapa });
+  if (oque === "auto") {
+    // sem resposta do site, não roda: melhor ficar sem a compra do que encher o carrinho duas vezes
+    let r;
+    for (let i = 1; !r; i++) r = await chamar(env, "POST", "/api/robo/compras/auto", { rodada: Number(env.GITHUB_RUN_ID) || 0 }).catch(async (e) => { if (i >= 5) throw e; await esperar(5000); });
+    console.log(r.pode ? "  compra automática liberada" : "  compra automática não roda agora: " + String(r.motivo || "já terminou").slice(0, 40));
+    fs.appendFileSync(env.GITHUB_OUTPUT, "pode=" + (r.pode ? "sim" : "nao") + "\n");
+    return;
+  }
   if (oque === "crescimento") return mandarCrescimento(env);
   const feito = ler("carrinho-feito.json");
   if (feito) return avisarSite(env, { etapa: "pronto", resultado: montarResultado(feito, ler("auditoria-feita.json"), ler("compras-lidas.json")) }, 5);
@@ -99,4 +107,4 @@ async function main([oque, etapa]) {
     : env.PASSO_PLANILHA === "success" ? "o robô parou enquanto montava o carrinho" : "o robô parou antes de começar";
   return avisarSite(env, { etapa: "erro", erro: texto, planilha: env.PASSO_PLANILHA === "success" }, 5);
 }
-if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2)).catch((e) => { console.log("  aviso ao site não saiu: " + String(e.message || e).slice(0, 80)); if (process.argv[2] === "crescimento") process.exitCode = 1; });
+if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main(process.argv.slice(2)).catch((e) => { console.log("  aviso ao site não saiu: " + String(e.message || e).slice(0, 80)); if (["crescimento", "auto"].includes(process.argv[2])) process.exitCode = 1; });

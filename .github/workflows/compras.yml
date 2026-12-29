@@ -2,8 +2,10 @@ name: Compras na nuvem (Linx para a planilha)
 
 on:
   schedule:
-    # segunda (Compra 1) e quinta (Compra 2) às 07:05 de Brasília, depois do robô do caixa (06:45)
-    - cron: "5 10 * * 1,4"
+    # Compra 1 automática de segunda, para estar pronta às 7h. A Compra 2 só roda quando alguém manda.
+    # O relógio do GitHub às vezes atrasa horas; por isso há outro relógio de fora e o site só libera uma vez (das 5h às 10h).
+    - cron: "20 9 * * 1"
+    - cron: "50 9 * * 1"
   workflow_dispatch:
     inputs:
       avisar:
@@ -32,6 +34,12 @@ on:
         description: "Vendas até (AAAA-MM-DD)"
         required: false
         default: ""
+      automatica:
+        description: "Compra de segunda chamada pelo relógio? O site decide se pode rodar"
+        required: false
+        default: nao
+        type: choice
+        options: [nao, sim]
 
 permissions:
   contents: read
@@ -42,7 +50,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  pode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      pode: ${{ steps.site.outputs.pode || 'sim' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Perguntar ao site se a compra automática pode rodar
+        id: site
+        if: github.event_name == 'schedule' || github.event.inputs.automatica == 'sim'
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+        run: node site.mjs auto
+
   compras:
+    needs: pode
+    if: needs.pode.outputs.pode == 'sim'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -54,7 +79,7 @@ jobs:
 
       - name: Avisar o site que começou
         env:
-          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_COMPRAS: ${{ github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node site.mjs etapa preparo
@@ -92,7 +117,7 @@ jobs:
 
       - name: Avisar o site que está no Linx
         env:
-          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_COMPRAS: ${{ github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node site.mjs etapa linx
@@ -104,7 +129,7 @@ jobs:
           COMPRA: ${{ github.event.inputs.compra || 'auto' }}
           VENDAS_DE: ${{ github.event.inputs.de }}
           VENDAS_ATE: ${{ github.event.inputs.ate }}
-          AVISAR: ${{ github.event.inputs.avisar || 'sim' }}
+          AVISAR: ${{ github.event.inputs.avisar || 'nao' }}
           PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
           LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
           LINX_SENHA: ${{ secrets.LINX_SENHA }}
@@ -132,13 +157,12 @@ jobs:
         run: node site.mjs crescimento
 
       - name: Pôr a sugestão no carrinho do BEES (não fecha o pedido)
-        # só quando alguém manda rodar; no horário automático fica só a planilha
-        if: github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao'
+        if: github.event.inputs.carrinho != 'nao'
         env:
           PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
           BEES_USUARIO: ${{ secrets.BEES_USUARIO }}
           BEES_SENHA: ${{ secrets.BEES_SENHA }}
-          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_COMPRAS: ${{ github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node carrinho.mjs
@@ -147,8 +171,8 @@ jobs:
         if: ${{ !cancelled() && steps.planilha.outcome == 'success' }}
         env:
           PLANILHA_COMPRAS_URL: ${{ secrets.PLANILHA_COMPRAS_URL }}
-          COM_CARRINHO: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho || 'nao' }}
-          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          COM_CARRINHO: ${{ github.event.inputs.carrinho || 'sim' }}
+          SITE_COMPRAS: ${{ github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node auditor.mjs
@@ -158,7 +182,7 @@ jobs:
         env:
           PASSO_LINX: ${{ steps.linx.outcome }}
           PASSO_PLANILHA: ${{ steps.planilha.outcome }}
-          SITE_COMPRAS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
+          SITE_COMPRAS: ${{ github.event.inputs.carrinho != 'nao' && 'sim' || 'nao' }}
           SITE_URL: ${{ vars.SITE_URL }}
           ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
         run: node site.mjs fim
