@@ -9,7 +9,7 @@
 //    estão ligados num app e desligados no outro.
 // Segredos: ZE_USUARIO, ZE_SENHA, ROBO_TOKEN, API_URL, API_TOKEN, LEMBRETE_ID (opcional: PRODUTOS_DESTINO_ID)
 // 17/12: a lista dos produtos diferentes vai para o grupo do WhatsApp cujo nome tem "CAIXA" (acho sozinho pela Green API),
-// a cada rodada (de 30 em 30 min), SÓ se houver diferença e SÓ se as duas leituras forem recentes.
+// a cada rodada (de hora em hora), SÓ se houver diferença e SÓ se as duas leituras forem recentes.
 // Os outros avisos (extensão parada, erro, bebidas gelando) continuam no PRODUTOS_DESTINO_ID / LEMBRETE_ID.
 // Opcional: segredo CAIXA_GRUPO_ID (id do grupo, ...@g.us) para não precisar procurar pelo nome.
 // Variável: SITE_URL · Modo (variável MODO): valer = avisa no WhatsApp · teste = só gera o relatório
@@ -25,7 +25,7 @@ const BASE = (env.ZE_URL || "https://seu.ze.delivery").replace(/\/+$/, "");
 const DIR = "diagnostico-produtos";
 const MEM = "dados-produtos"; // memória entre as rodadas (guardada pelo GitHub em cache)
 const MODO = (env.MODO || "valer").trim();
-const IFOOD_VELHO_MIN = Number(env.IFOOD_VELHO_MIN || 45); // lista "Em venda" mais velha que isso não serve para comparar
+const IFOOD_VELHO_MIN = Number(env.IFOOD_VELHO_MIN || 100); // (a extensão 3.3 lê de hora em hora) lista "Em venda" mais velha que isso não serve para comparar
 // janela do grupo CAIXA (hora de Brasília): 9h30 às 22h (+10 min de folga, porque o GitHub às vezes atrasa a rodada)
 const CAIXA_INI = env.CAIXA_INICIO || "09:30", CAIXA_FIM = env.CAIXA_FIM || "22:10";
 const horaBr = () => new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -599,7 +599,7 @@ async function ligarPedidos() {
 }
 // ------------------------------------------------------------------ MODO=gelar (produtos.yml, chamado pelo site)
 // Uma nota acabou de entrar no Linx com produto que não precisa gelar: acha os pares e ativa agora.
-// Não compara Zé × iFood nem manda lista no grupo CAIXA: isso continua só na rodada de 30 em 30 minutos.
+// Não compara Zé × iFood nem manda lista no grupo CAIXA: isso continua só na rodada de hora em hora.
 async function gelarAgora() {
   const gel = await gelarBuscar();
   if (!gelarTemTrabalho(gel)) { console.log("Nenhum produto de nota para ativar agora."); return; }
@@ -629,7 +629,7 @@ try {
   // iFood primeiro (é rápido): se a lista estiver velha, nem vale a pena ler o Zé (a não ser que tenha bebida para ligar)
   gel = await gelarBuscar();
   const dados = await buscarIfood();
-  // vale a leitura MAIS NOVA: a lista "Em venda" (de 30 em 30 min) ou o catálogo inteiro (que também traz o ligado/desligado)
+  // vale a leitura MAIS NOVA: a lista "Em venda" (de hora em hora) ou o catálogo inteiro (que também traz o ligado/desligado)
   const quandoAtivos = dados.ativos?.quando ? Date.parse(dados.ativos.quando) : 0;
   const quandoTodos = dados.todos?.quando ? Date.parse(dados.todos.quando) : 0;
   const quandoIfood = Math.max(quandoAtivos, quandoTodos);
@@ -710,7 +710,7 @@ try {
   await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs, susp), itens: [...msgZe.map((p) => paraLigar(p, "ifood")), ...msgIfood.map((p) => paraLigar(p, "ze"))] });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
-  // aviso no grupo CAIXA: a cada rodada (30 em 30 min), a lista INTEIRA, só se houver diferença.
+  // aviso no grupo CAIXA: a cada rodada (de hora em hora), a lista INTEIRA, só se houver diferença.
   // Chegando aqui as duas leituras são recentes: Zé lido agora e iFood com no máximo IFOOD_VELHO_MIN minutos.
   const chave = (p) => `${p.ze.id}|${p.ifood.id}|${p.ze.ativo ? 1 : 0}`;
   const atuais = new Map([...msgZe, ...msgIfood].map((p) => [chave(p), p]));
