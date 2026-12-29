@@ -136,7 +136,7 @@ async function escreverXlsx(arquivo, abas) {
 
 // Planilha PRINCIPAL (vai para o site, botão "Status dos produtos"): só a comparação lado a lado dos produtos
 // com status diferente. As listas completas ficam num arquivo separado, só para diagnóstico no GitHub.
-async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem }) {
+async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem, itens }) {
   const quando = new Date().toISOString();
   const difs = [...ligadoZe, ...ligadoIfood].sort(porNome);
   const statusIfood = (p) => (p.grupo || [p.ifood]).some((f) => f.ativo);
@@ -171,7 +171,7 @@ async function salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfo
     const url = String(env.SITE_URL || "").replace(/\/+$/, "");
     const r = await fetch(url + "/api/robo/produtos", {
       method: "POST", headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-      body: JSON.stringify({ quando, quandoIfood: quandoIfoodIso, diferencas: difs.length, ligadoZe: ligadoZe.length, ligadoIfood: ligadoIfood.length, mensagem, base64: fs.readFileSync(principal).toString("base64") }),
+      body: JSON.stringify({ quando, quandoIfood: quandoIfoodIso, diferencas: difs.length, ligadoZe: ligadoZe.length, ligadoIfood: ligadoIfood.length, mensagem, itens, base64: fs.readFileSync(principal).toString("base64") }),
     });
     const j = await r.json().catch(() => ({}));
     console.log(r.ok ? "Planilha enviada ao site (botão Status dos produtos)." : `O site não aceitou a planilha (${r.status}: ${j.erro || ""}). O site já foi atualizado no Cloudflare?`);
@@ -540,6 +540,44 @@ async function gelarRodar(gel, ze, ifood, pares) {
   if (linhasMsg.length) await enviarWhatsApp(`🧊 *Bebidas geladas (8 h depois da nota)*${ligar ? "" : " – TESTE, não liguei nada"}\n${linhasMsg.slice(0, 30).join("\n")}${linhasMsg.length > 30 ? `\n…e mais ${linhasMsg.length - 30}` : ""}\nDetalhes: site › menu › *Bebidas gelando*.`);
 }
 
+// site 29m, botão "Ligar": o que está diferente, com os códigos de cada app ("em" = app onde está desligado)
+const paraLigar = (p, em) => ({ em, ze: [{ id: p.ze.id, nome: p.ze.nome }], ifood: [p.ifood, ...(p.grupo || []).filter((f) => f.id !== p.ifood.id)].slice(0, 8).map((f) => ({ id: f.id, nome: f.nome })) });
+
+// ------------------------------------------------------------------ MODO=ligar (ligar.yml)
+// O administrador apertou "Ligar" no site: liga no Zé só o que foi pedido e conta o resultado. Nunca desliga nada.
+async function ligarPedidos() {
+  const { pedidos = [] } = await siteJson("GET", "/api/robo/ligar");
+  if (!pedidos.length) { console.log("Nenhum produto para ligar no Zé."); return; }
+  console.log(`${pedidos.length} pedido(s) para ligar no Zé: ${pedidos.map((p) => p.nome).join(" | ")}`);
+  let res = {}, erro = "";
+  try {
+    const porId = new Map((await zeColetaApi()).map((z) => [String(z.id), z]));
+    const alvos = new Map();
+    for (const a of pedidos.flatMap((p) => p.alvos)) {
+      const z = porId.get(String(a.id));
+      if (!z) res[a.id] = "erro: não achei o produto na lista do Zé";
+      else if (z.ativo === true) res[a.id] = "já estava ligado";
+      else alvos.set(String(a.id), z);
+    }
+    if (alvos.size) {
+      const browser = await abrirNavegador();
+      try { res = { ...res, ...(await zeLigar(browser, [...alvos.values()])) }; } finally { await browser.close(); }
+    }
+  } catch (e) { erro = "erro: " + String(e.message).slice(0, 200); }
+  const itens = pedidos.map((p) => {
+    const rs = p.alvos.map((a) => ({ nome: a.nome, r: res[a.id] || erro || "erro: não tentei" }));
+    const ruins = rs.filter((x) => /^erro/.test(x.r));
+    return { id: p.id, ok: !ruins.length, res: ruins.length ? (rs.length > 1 ? "erro: " + ruins.map((x) => `${x.nome}: ${x.r.replace(/^erro: /, "")}`).join("; ") : ruins[0].r) : (rs.find((x) => /^ligado/.test(x.r)) || rs[0]).r };
+  });
+  await siteJson("POST", "/api/robo/ligar", { itens });
+  console.log(itens.map((x) => `${x.id}: ${x.res}`).join("\n"));
+  if (itens.some((x) => !x.ok)) process.exitCode = 1;
+}
+if (MODO === "ligar") {
+  try { await ligarPedidos(); } catch (e) { console.error("ERRO:", e.message); process.exitCode = 1; }
+  process.exit();
+}
+
 // ------------------------------------------------------------------ rodada
 const memoria = lerJson(`${MEM}/estado.json`, { abertas: {}, avisos: {} });
 const agoraMs = Date.now();
@@ -629,7 +667,7 @@ try {
   console.log(`Diferenças: ${ligadoZe.length} ligados só no Zé, ${ligadoIfood.length} ligados só no iFood`);
 
   // relatórios (ficam no "Artifacts" da rodada, no GitHub)
-  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs, susp) });
+  await salvarRelatorio({ ligadoZe, ligadoIfood, pares, semPar, quandoIfoodIso, mensagem: textoProdutos(msgZe, msgIfood, agoraMs, susp), itens: [...msgZe.map((p) => paraLigar(p, "ifood")), ...msgIfood.map((p) => paraLigar(p, "ze"))] });
   fs.writeFileSync(`${DIR}/produtos.json`, JSON.stringify({ quando: new Date().toISOString(), ze, ifood: { quandoAtivos: dados.ativos?.quando, quandoTodos: dados.todos?.quando, total: ifood.length } }, null, 1));
 
   // aviso no grupo CAIXA: a cada rodada (30 em 30 min), a lista INTEIRA, só se houver diferença.

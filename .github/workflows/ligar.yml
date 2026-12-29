@@ -1,0 +1,36 @@
+name: Ligar produto no Zé (pedido pelo botão do site)
+
+# O site chama quando o administrador aperta "Ligar" num produto. Só LIGA o que foi pedido; nunca desliga.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: robo-ligar
+  cancel-in-progress: false
+
+jobs:
+  ligar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.49.1-ubuntu-24.04
+      - name: Instalar o navegador
+        run: npm install --no-save playwright@1.49.1 exceljs@4.4.0
+      - name: Ligar no Zé
+        env:
+          MODO: ligar
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
+          ZE_SENHA: ${{ secrets.ZE_SENHA }}
+        run: node robo_produtos.mjs
