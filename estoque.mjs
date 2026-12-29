@@ -32,6 +32,7 @@ export function lerPosicao(linhas) {
   const acha = (f, nome) => { const i = h.findIndex(f); if (i < 0) throw new Error(`o relatório de Posição veio sem a coluna "${nome}"`); return i; };
   const cCod = acha((c) => c === "codigo", "Código"), cNome = acha((c) => c.startsWith("descri"), "Descrição");
   const cQ = acha((c) => c.startsWith("quant") && c.includes("estoque"), "Quant. Estoque");
+  const cArt = h.indexOf("artigo"); // categoria do cadastro; se um dia faltar, segue sem ela
   const cV = acha((c) => /^preco (de )?venda$/.test(c), "Preço Venda"), cC = acha((c) => /^preco (de )?compra$/.test(c), "Preço Compra");
   const cM = cC + 1, cTotM = cC + 2, cTotC = cC + 3, cTotV = cC + 4;
   const itens = [];
@@ -47,7 +48,7 @@ export function lerPosicao(linhas) {
       const folga = 0.02 + Math.abs(q) * 0.006;
       if ([[m, cTotM], [c, cTotC], [v, cTotV]].some(([u, t]) => { const tot = numero(r[t]); return tot == null || Math.abs(q * u - tot) > folga; })) erros++;
     }
-    itens.push({ cod, nome: String(r[cNome] ?? "").replace(/\s+/g, " ").trim(), q, custo: m, compra: c, venda: v });
+    itens.push({ cod, nome: String(r[cNome] ?? "").replace(/\s+/g, " ").trim(), q, custo: m, compra: c, venda: v, artigo: cArt < 0 ? "" : String(r[cArt] ?? "").replace(/\s+/g, " ").trim() });
   }
   if (itens.length < 20) throw new Error(`o relatório de Posição veio com só ${itens.length} produto(s)`);
   if (!conferidos) throw new Error("o relatório de Posição veio com todos os estoques zerados");
@@ -222,7 +223,7 @@ export async function enviarEstoqueAoSite(e, env) {
   const r = await fetch(url + "/api/robo/estoque", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-robo-token": env.ROBO_TOKEN },
-    body: JSON.stringify({ quando: e.quando, status: e.status, totais: e.totais, itens: e.itens.map((x) => [x.cod, x.nome, x.q]) }),
+    body: JSON.stringify({ quando: e.quando, status: e.status, totais: e.totais, itens: e.itens.map((x) => [x.cod, x.nome, x.q, x.artigo]) }),
   });
   const j = await r.json().catch(() => ({}));
   if (r.ok) return { ok: true };
