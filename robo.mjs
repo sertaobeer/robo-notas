@@ -1367,7 +1367,7 @@ async function lerCaixaLinx(nav, foto) {
           const tr = [...document.querySelectorAll("tr")].find((t) => /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(t.innerText || "") && t.children.length >= 5 && !t.querySelector("tr"));
           return { abridores: abr.length, chamadas, erro, linhaHtml: tr ? tr.outerHTML.replace(/\s+/g, " ").slice(0, 900) : "" };
         }).catch((e) => ({ erro: String(e).slice(0, 150) }));
-        console.log("  sangrias (jeito direto):", JSON.stringify(dir).slice(0, 1200));
+        console.log("  sangrias (jeito direto):", dir && dir.abridores, "botões ·", dir && dir.chamadas, "abertos", (dir && dir.erro) || "");
         if (dir && dir.chamadas) {
           await esperar(2500);
           q = await acharFrSang();
@@ -2779,7 +2779,8 @@ async function main() {
     for (const a of cx.avisos || []) L.push("ℹ️ " + a);
     const texto = L.join("\n");
     salvarDiagnostico({ ...r, novas: [], texto }, ok ? "" : "caixa: não enviado");
-    console.log(texto);
+    // o log do GitHub é público: só contagens, nunca valor (a mensagem com os valores vai pelo WhatsApp)
+    console.log(`Caixa de ${cx.dia}: ${ok ? "enviado ao site" : "NÃO enviado"} · formas ${Object.keys((cx.movimento || {}).formas || {}).length} · sangrias ${(cx.sangrias || []).length} · vendas ${((cx.pagamentos || {}).vendas || []).length} · avisos ${(cx.avisos || []).length} · ${((Date.now() - T_INICIO) / 1000).toFixed(0)} s`);
     if (env.LEMBRETE_ID) await enviarWhatsApp(texto, env.LEMBRETE_ID).catch((e) => console.error("WhatsApp:", e.message));
     const ultimaTent = !env.TENTATIVA || env.TENTATIVA === env.TENTATIVAS;
     if (ok) await enviarStatusSite("linx", true, (cx.avisos || []).join(" · ").slice(0, 250));

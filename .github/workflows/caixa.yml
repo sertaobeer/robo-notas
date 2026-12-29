@@ -1,28 +1,132 @@
-# TEMPORÁRIO (só neste ramo): mede a tela de login do Linx. Não entra, não envia nada. NÃO juntar à main.
 name: Robô do caixa - Linx e Zé para o site
+
 on:
+  schedule:
+    # todo dia às 06:00 de Brasília: lê no Linx o turno do dia anterior, SÓ se ninguém já puxou pelo site (o robô pergunta ao site)
+    - cron: "0 9 * * *"
   workflow_dispatch:
     inputs:
-      dia: { required: false, default: "" }
-      modo: { required: false, default: "teste" }
-permissions: { contents: read }
-concurrency: { group: teste-login-linx }
+      dia:
+        description: "Dia do turno (AAAA-MM-DD). Vazio = ontem. O botão 'Puxar do Linx' do site preenche isto sozinho."
+        required: false
+        default: ""
+      modo:
+        description: "caixa = lê o Linx e o Zé e manda para o site · mapear_caixa = só lista os relatórios do Linx (teste, não envia nada)"
+        required: false
+        default: caixa
+        type: choice
+        options: [caixa, mapear_caixa]
+
+permissions:
+  contents: read
+  actions: read # só para o passo de espera ver se o robô das notas está no Linx
+
+concurrency:
+  # grupo PRÓPRIO: o GitHub guarda só 1 execução esperando por grupo, e uma nova cancela a que esperava.
+  # Se dividisse o grupo com o robô de notas, um pedido do botão poderia ser cancelado por ele (e vice-versa).
+  # A espera para não entrarem dois robôs no Linx ao mesmo tempo é feita no passo "Esperar o robô das notas".
+  group: robo-caixa
+  cancel-in-progress: false
+
 jobs:
-  teste:
+  caixa:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - uses: actions/cache@v4
-        with: { path: ~/.cache/ms-playwright, key: playwright-1.49.1-ubuntu-24.04 }
-      - uses: actions/cache@v4
-        with: { path: .linx-front, key: "linx-front-${{ github.run_id }}", restore-keys: linx-front- }
-      - run: |
+        with:
+          node-version: 20
+
+      - name: Guardar o navegador para as próximas vezes (deixa o botão mais rápido)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.49.1-ubuntu-24.04
+
+      - name: Instalar o navegador
+        run: |
           npm install --no-save --no-audit --no-fund playwright@1.49.1
-          ls ~/.cache/ms-playwright/ | grep -q chromium || npx playwright install --with-deps chromium
-      - run: |
-          node robo.mjs || true
-          node robo.mjs || true
-        env: { MODO: caixa, ENSAIO: "sim", DIA_CAIXA: "2026-12-27", LINX_USUARIO: "${{ secrets.LINX_USUARIO }}", LINX_SENHA: "${{ secrets.LINX_SENHA }}" }
+          # já guardado de uma rodada anterior: não instala de novo (economiza ~20 s por aperto do botão)
+          ls ~/.cache/ms-playwright/ 2>/dev/null | grep -q chromium || npx playwright install --with-deps chromium
+
+      - name: Guardar a tela de entrada do Linx (arquivos públicos que às vezes demoram 40 s para baixar)
+        uses: actions/cache@v4
+        with:
+          path: .linx-front
+          key: linx-front-${{ github.run_id }}
+          restore-keys: linx-front-
+
+      - name: Esperar o robô das notas sair do Linx
+        # o Linx pode derrubar quem já está logado com o mesmo usuário; espera até 15 min e segue de qualquer jeito
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for i in $(seq 1 30); do
+            n=0
+            for wf in robo.yml fotos.yml; do
+              c=$(gh run list --workflow "$wf" --status in_progress --json databaseId --jq 'length' 2>/dev/null || echo 0)
+              n=$((n + c))
+            done
+            if [ "$n" -eq 0 ]; then echo "Linx livre."; exit 0; fi
+            echo "O robô das notas está no Linx ($n execução(ões)); esperando 30 s ($i/30)..."
+            sleep 30
+          done
+          echo "Esperei 15 min; vou seguir mesmo assim."
+
+      - name: Ler o Linx e mandar para o site
+        env:
+          MODO: ${{ github.event.inputs.modo || 'caixa' }}
+          DIA_CAIXA: ${{ github.event.inputs.dia }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
+          LINX_SENHA: ${{ secrets.LINX_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: |
+          # o Linx às vezes demora para entrar: 4 tentativas. A espera era de 75 s; o que falhava era o download da tela de entrada,
+          # que agora fica guardado, então a 1ª repetição é quase na hora
+          for t in 1 2 3 4; do
+            export TENTATIVA=$t TENTATIVAS=4
+            if node robo.mjs; then exit 0; fi
+            echo "Tentativa $t de 4 falhou."
+            if [ $t -lt 4 ]; then sleep $((t * t * 8)); fi
+          done
+          exit 1
+
+      - name: Ler os pedidos do Zé e mandar para o site
+        if: always() && (github.event.inputs.modo || 'caixa') == 'caixa'
+        env:
+          DIA_CAIXA: ${{ github.event.inputs.dia }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          ZE_USUARIO: ${{ secrets.ZE_USUARIO }}
+          ZE_SENHA: ${{ secrets.ZE_SENHA }}
+          API_URL: ${{ secrets.API_URL }}
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+        run: |
+          # o portal do Zé às vezes demora ou pede o login de novo: 2 tentativas
+          for t in 1 2; do
+            export TENTATIVA=$t TENTATIVAS=2
+            if node robo_ze.mjs; then exit 0; fi
+            echo "Tentativa $t de 2 falhou."
+            if [ $t -lt 2 ]; then sleep 30; fi
+          done
+          exit 1
+
+      # repositório PÚBLICO: não guarda os prints (telas do Linx/Zé ficariam visíveis para qualquer um)
+      - name: Guardar os prints do Linx e do Zé
+        if: always() && github.event.repository.private
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-caixa
+          path: |
+            diagnostico/
+            diagnostico-ze/
+          retention-days: 7
+          if-no-files-found: ignore
