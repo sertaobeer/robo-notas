@@ -40,7 +40,7 @@ const hora = (iso) => new Date(iso).toLocaleString("pt-BR", { timeZone: "America
 async function enviarWhatsApp(texto) {
   const base = String(env.API_URL || "").trim().replace(/\/+$/, "");
   const para = env.PRODUTOS_DESTINO_ID || env.LEMBRETE_ID;
-  if (MODO !== "valer") { console.log("(modo teste: não mando no WhatsApp)\n" + texto); return; }
+  if (MODO !== "valer" && MODO !== "gelar") { console.log("(modo teste: não mando no WhatsApp)\n" + texto); return; }
   if (!base || !env.API_TOKEN || !para) { console.log("WhatsApp não configurado (API_URL/API_TOKEN/LEMBRETE_ID)\n" + texto); return; }
   const r = await fetch(`${base}/sendMessage/${env.API_TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chatId: para, message: texto }) }).catch((e) => ({ ok: false, status: e.message }));
   if (!r.ok) console.error("WhatsApp falhou:", r.status);
@@ -513,7 +513,7 @@ async function gelarRodar(gel, ze, ifood, pares) {
   // 1) par de cada item (só calcula de novo se ainda não tem)
   for (const x of gel.itens) {
     if (x.ze || x.ifood) continue;
-    const r = acharPar({ nome: x.nome, ean: x.ean, vkey: x.vkey }, L, pares, gel.vinculos || {});
+    const r = acharPar({ nome: x.nome, ean: x.ean, vkey: x.vkey }, L, pares, gel.vinculos || {}, gel.nomes || {});
     if (r.semPar) { x.status = "sem_par"; if (JSON.stringify(r.cand) !== JSON.stringify(x.cand)) mudancas.push({ id: x.id, status: "sem_par", cand: r.cand }); continue; }
     x.ze = r.ze; x.ifood = r.ifood;
     if (!r.ze.length && !r.ifood.length) { mudancas.push({ id: x.id, status: "feito", ze: [], ifood: [], detalhe: "Não vende no Zé/iFood" }); x.status = "feito"; continue; }
@@ -521,6 +521,8 @@ async function gelarRodar(gel, ze, ifood, pares) {
     if (x.status === "sem_par") x.status = "gelando";
   }
   // 2) os que chegaram na hora
+  // passou de 12 h da hora marcada (ex.: só reconheceu o produto dias depois): pode já ter acabado na loja, não ativa sozinho
+  for (const x of gel.itens) if (x.status === "gelando" && agoraMs - brMs(x.liga_em) > 12 * 3600000) { x.status = "vencido"; mudancas.push({ id: x.id, status: "vencido", detalhe: "Reconheci o produto tarde demais: confira o estoque e ative na tela Ativar/desativar produtos" }); }
   const prontos = gel.itens.filter((x) => x.status === "gelando" && brMs(x.liga_em) <= agoraMs);
   for (const x of gel.itens) if (x.status === "sem_par" && agoraMs - brMs(x.liga_em) > 3 * 86400000) mudancas.push({ id: x.id, status: "vencido", detalhe: "Ninguém escolheu o produto em 3 dias" });
   if (!prontos.length) { if (mudancas.length) await siteJson("POST", "/api/robo/gelar", { itens: mudancas }); console.log(`Bebidas gelando: ${gel.itens.length} na lista, nenhuma na hora de ligar.`); return; }
@@ -549,7 +551,8 @@ async function gelarRodar(gel, ze, ifood, pares) {
   }
   await siteJson("POST", "/api/robo/gelar", { itens: mudancas, ze: { prontos: prontos.length, modo: gel.modo } });
   console.log(`Bebidas gelando: ${prontos.length} na hora de ligar (${ligar ? "ligando de verdade" : "modo teste"}).\n` + linhasMsg.join("\n"));
-  if (linhasMsg.length) await enviarWhatsApp(`🧊 *Bebidas geladas (8 h depois da nota)*${ligar ? "" : " – TESTE, não liguei nada"}\n${linhasMsg.slice(0, 30).join("\n")}${linhasMsg.length > 30 ? `\n…e mais ${linhasMsg.length - 30}` : ""}\nDetalhes: site › menu › *Bebidas gelando*.`);
+  const soQuente = prontos.every((x) => brMs(x.liga_em) <= brMs(x.chegou_em)); // destilado, chocolate…: ativa assim que a nota entra no Linx
+  if (linhasMsg.length) await enviarWhatsApp(`${soQuente ? "📦 *Produtos da nota que não precisam gelar*" : "🧊 *Bebidas geladas (8 h depois da nota)*"}${ligar ? "" : " – TESTE, não liguei nada"}\n${linhasMsg.slice(0, 30).join("\n")}${linhasMsg.length > 30 ? `\n…e mais ${linhasMsg.length - 30}` : ""}\nDetalhes: site › menu › *Bebidas gelando*.`);
 }
 
 // site 29m, botão "Ligar": o que está diferente, com os códigos de cada app ("em" = app onde está desligado)
@@ -593,6 +596,22 @@ async function ligarPedidos() {
   await siteJson("POST", "/api/robo/ligar", { itens });
   console.log(itens.map((x) => `${x.id}: ${x.res}`).join("\n"));
   if (itens.some((x) => !x.ok)) process.exitCode = 1;
+}
+// ------------------------------------------------------------------ MODO=gelar (produtos.yml, chamado pelo site)
+// Uma nota acabou de entrar no Linx com produto que não precisa gelar: acha os pares e ativa agora.
+// Não compara Zé × iFood nem manda lista no grupo CAIXA: isso continua só na rodada de 30 em 30 minutos.
+async function gelarAgora() {
+  const gel = await gelarBuscar();
+  if (!gelarTemTrabalho(gel)) { console.log("Nenhum produto de nota para ativar agora."); return; }
+  const ifood = montarIfood(await buscarIfood());
+  const ze = (await zeColetaApi()).map((l) => ({ ...l, nome: limpa(l.nome), texto: limpa(l.texto) }));
+  if (!ze.length) throw new Error("Zé: não li nenhum produto");
+  const { pares } = ligarProdutos(ze, ifood, lerJson("produtos-vinculos.json", {}));
+  await gelarRodar(gel, ze, ifood, pares);
+}
+if (MODO === "gelar") {
+  try { await gelarAgora(); } catch (e) { console.error("ERRO:", e.message); process.exitCode = 1; } // a rodada de 30 min tenta de novo
+  process.exit();
 }
 if (MODO === "ligar") {
   try { await ligarPedidos(); } catch (e) { console.error("ERRO:", e.message); process.exitCode = 1; }

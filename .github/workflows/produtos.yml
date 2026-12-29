@@ -11,11 +11,11 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "valer = compara e avisa no WhatsApp · teste = só gera o relatório (pares.csv, sem-par.csv, diferencas.csv), sem mandar nada"
+        description: "valer = compara e avisa no WhatsApp · teste = só gera o relatório (pares.csv, sem-par.csv, diferencas.csv), sem mandar nada · gelar = só ativa os produtos das notas que já podem (o site chama)"
         required: true
         default: teste
         type: choice
-        options: [valer, teste]
+        options: [valer, teste, gelar]
 
 permissions:
   contents: read
