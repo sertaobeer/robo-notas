@@ -7,13 +7,15 @@ export async function enviarZeStatus(ze, pares) {
     const url = String(process.env.SITE_URL || "").replace(/\/+$/, "");
     if (!url || !process.env.ROBO_TOKEN) return console.log("Desligados com estoque: falta SITE_URL/ROBO_TOKEN, não mandei o Zé.");
     const eanDoPar = new Map();
+    const idsDoPar = new Map(); // códigos no iFood (1º = o par; os outros são parecidos, a pessoa confirma): a tela "Ativar/desativar produtos" muda os dois apps juntos
     for (const p of pares || []) {
       if (!p || !p.ze || !p.ifood) continue;
       if (p.como === "nome" && !(p.nota >= 0.7)) continue; // par fraco: deixa o site ligar pelo nome
+      idsDoPar.set(p.ze, [...new Set([p.ifood, ...(p.grupo || [])].map((f) => String(f.id)))].slice(0, 8));
       const e = String(p.ifood.ean || "").replace(/\D/g, "");
       if (e.length >= 7) eanDoPar.set(p.ze, e);
     }
-    const itens = ze.map((z) => [String(z.id ?? ""), String(z.nome || ""), z.ativo === true ? 1 : z.ativo === false ? 0 : null, eanDoPar.get(z) || String(z.ean || "").replace(/\D/g, "")]);
+    const itens = ze.map((z) => [String(z.id ?? ""), String(z.nome || ""), z.ativo === true ? 1 : z.ativo === false ? 0 : null, eanDoPar.get(z) || String(z.ean || "").replace(/\D/g, ""), idsDoPar.get(z) || []]);
     const r = await fetch(url + "/api/robo/ze-status", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-robo-token": process.env.ROBO_TOKEN },

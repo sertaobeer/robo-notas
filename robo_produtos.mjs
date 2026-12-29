@@ -439,9 +439,11 @@ const brMs = (s) => Date.parse(String(s).slice(0, 19) + "-03:00");
 // tem algo para fazer? (item sem par ainda, ou na hora de ligar)
 const gelarTemTrabalho = (gel) => !!gel && gel.itens.some((x) => !x.ze && !x.ifood || brMs(x.liga_em) <= Date.now());
 
-// liga no Zé (entra de novo, vai na página onde o produto está e clica no interruptor se estiver desligado)
+// liga no Zé (entra de novo, vai na página onde o produto está e clica no interruptor se estiver desligado).
+// alvo com quer = false: DESLIGA (só quando alguém pediu na tela "Ativar/desativar produtos" do site).
 async function zeLigar(browser, alvos) {
   const res = {};
+  const palavra = (a) => (a.quer === false ? "desligado" : "ligado");
   let cliques = 0;
   const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, locale: "pt-BR" });
   const page = await ctx.newPage();
@@ -464,7 +466,9 @@ async function zeLigar(browser, alvos) {
     for (const a of alvos) { if (!porPagina.has(a.pagina)) porPagina.set(a.pagina, []); porPagina.get(a.pagina).push(a); }
     for (const [pg, lista] of porPagina) {
       await abrirPaginaZe(page, pg);
+      const mudei = [];
       for (const a of lista) {
+        const quer = a.quer !== false;
         try {
           let st = await estado(a.id);
           if (st === "sumiu") {
@@ -472,20 +476,26 @@ async function zeLigar(browser, alvos) {
             for (const outra of [pg - 1, pg + 1].filter((n) => n >= 1)) { await abrirPaginaZe(page, outra); st = await estado(a.id); if (st !== "sumiu") break; }
           }
           if (st === "sumiu") { res[a.id] = "erro: não achei o produto na lista do Zé"; continue; }
-          if (st === true) { res[a.id] = "já estava ligado"; continue; }
-          if (st !== false) { res[a.id] = "erro: não consegui ler se está ligado (não cliquei)"; continue; } // nunca clica no escuro: poderia DESLIGAR
+          if (st === quer) { res[a.id] = "já estava " + palavra(a); continue; }
+          if (st !== !quer) { res[a.id] = "erro: não consegui ler se está ligado (não cliquei)"; continue; } // nunca clica no escuro: poderia fazer o contrário
           const t = page.locator(`[data-testid="product-availability-toggle-${a.id}"]`);
           await t.scrollIntoViewIfNeeded().catch(() => {});
           if (cliques++) await esp(5000); // vários de uma vez ("Ativar todos"): um por vez, com pausa entre eles
           await t.click();
           await esp(2500);
           // se o Zé pedir confirmação, confirma
-          const conf = page.locator("[role=dialog] button, hexa-v2-dialog button, [data-testid*=modal] button").filter({ hasText: /confirmar|ativar|ligar|sim|ok/i }).first();
+          const conf = page.locator("[role=dialog] button, hexa-v2-dialog button, [data-testid*=modal] button").filter({ hasText: quer ? /confirmar|ativar|ligar|sim|ok/i : /confirmar|desativar|desligar|pausar|continuar|\bsim\b|\bok\b/i }).filter({ hasNotText: /cancelar|não|voltar/i }).first();
           if (await conf.count().catch(() => 0)) { await conf.click().catch(() => {}); await esp(2500); }
           st = await estado(a.id);
-          if (st === true) res[a.id] = "ligado " + new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
-          else { res[a.id] = "erro: cliquei mas o Zé não mostrou ligado"; await foto(page, `ze-ligar-erro-${a.id}`); }
+          if (st === quer) mudei.push(a);
+          if (st === quer) res[a.id] = palavra(a) + " " + new Date().toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+          else { res[a.id] = "erro: cliquei mas o Zé não mostrou " + palavra(a); await foto(page, `ze-ligar-erro-${a.id}`); }
         } catch (e) { res[a.id] = "erro: " + String(e.message).slice(0, 120); await foto(page, `ze-ligar-erro-${a.id}`); }
+      }
+      // abre a página de novo: só vale o que ficou gravado no Zé (o botão pode mudar na tela e o Zé recusar depois)
+      if (mudei.length) {
+        await abrirPaginaZe(page, pg);
+        for (const a of mudei) if ((await estado(a.id).catch(() => null)) === (a.quer === false)) res[a.id] = "erro: cliquei, mas ao abrir de novo o Zé não mostrou " + palavra(a);
       }
     }
   } finally { await ctx.close(); }
@@ -546,20 +556,21 @@ async function gelarRodar(gel, ze, ifood, pares) {
 const paraLigar = (p, em) => ({ em, ze: [{ id: p.ze.id, nome: p.ze.nome }], ifood: [p.ifood, ...(p.grupo || []).filter((f) => f.id !== p.ifood.id)].slice(0, 8).map((f) => ({ id: f.id, nome: f.nome })) });
 
 // ------------------------------------------------------------------ MODO=ligar (ligar.yml)
-// O administrador apertou "Ligar" no site: liga no Zé só o que foi pedido e conta o resultado. Nunca desliga nada.
+// Alguém pediu no site: liga ou desliga no Zé só o que foi pedido e conta o resultado.
 async function ligarPedidos() {
-  const { pedidos = [] } = await siteJson("GET", "/api/robo/ligar");
-  if (!pedidos.length) { console.log("Nenhum produto para ligar no Zé."); return; }
-  console.log(`${pedidos.length} pedido(s) para ligar no Zé: ${pedidos.map((p) => p.nome).join(" | ")}`);
+  const { pedidos = [] } = await siteJson("GET", "/api/robo/ligar?desliga=1");
+  if (!pedidos.length) { console.log("Nenhum produto para ligar ou desligar no Zé."); return; }
+  const quer = (p) => p.acao !== "desligar";
+  console.log(`${pedidos.length} pedido(s) no Zé: ${pedidos.map((p) => `${quer(p) ? "ligar" : "desligar"} ${p.nome}`).join(" | ")}`);
   let res = {}, erro = "";
   try {
     const porId = new Map((await zeColetaApi()).map((z) => [String(z.id), z]));
     const alvos = new Map();
-    for (const a of pedidos.flatMap((p) => p.alvos)) {
+    for (const a of pedidos.flatMap((p) => p.alvos.map((x) => ({ ...x, quer: quer(p) })))) {
       const z = porId.get(String(a.id));
       if (!z) res[a.id] = "erro: não achei o produto na lista do Zé";
-      else if (z.ativo === true) res[a.id] = "já estava ligado";
-      else alvos.set(String(a.id), z);
+      else if (z.ativo === a.quer) res[a.id] = "já estava " + (a.quer ? "ligado" : "desligado");
+      else alvos.set(String(a.id), { ...z, quer: a.quer });
     }
     if (alvos.size) {
       const browser = await abrirNavegador();
@@ -569,7 +580,7 @@ async function ligarPedidos() {
   const itens = pedidos.map((p) => {
     const rs = p.alvos.map((a) => ({ nome: a.nome, r: res[a.id] || erro || "erro: não tentei" }));
     const ruins = rs.filter((x) => /^erro/.test(x.r));
-    return { id: p.id, ok: !ruins.length, res: ruins.length ? (rs.length > 1 ? "erro: " + ruins.map((x) => `${x.nome}: ${x.r.replace(/^erro: /, "")}`).join("; ") : ruins[0].r) : (rs.find((x) => /^ligado/.test(x.r)) || rs[0]).r };
+    return { id: p.id, ok: !ruins.length, res: ruins.length ? (rs.length > 1 ? "erro: " + ruins.map((x) => `${x.nome}: ${x.r.replace(/^erro: /, "")}`).join("; ") : ruins[0].r) : (rs.find((x) => /^(des)?ligado/.test(x.r)) || rs[0]).r };
   });
   await siteJson("POST", "/api/robo/ligar", { itens });
   console.log(itens.map((x) => `${x.id}: ${x.res}`).join("\n"));

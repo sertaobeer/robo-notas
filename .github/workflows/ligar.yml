@@ -1,6 +1,6 @@
-name: Ligar produto no Zé (pedido pelo botão do site)
+name: Ligar ou desligar produto no Zé (pedido pelo site)
 
-# O site chama quando o administrador aperta "Ligar" num produto. Só LIGA o que foi pedido; nunca desliga.
+# O site chama quando alguém pede para ativar ou desativar um produto. Só mexe no que foi pedido.
 on:
   workflow_dispatch:
 
@@ -26,7 +26,7 @@ jobs:
           key: playwright-1.49.1-ubuntu-24.04
       - name: Instalar o navegador
         run: npm install --no-save playwright@1.49.1 exceljs@4.4.0
-      - name: Ligar no Zé
+      - name: Ligar ou desligar no Zé
         env:
           MODO: ligar
           SITE_URL: ${{ vars.SITE_URL }}
