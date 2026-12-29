@@ -990,7 +990,52 @@ function jaFoiLancada(ja, item) {
   }) || null;
 }
 
-async function lerLancadas(nav, foto, numeroNota = "") {
+// v49: trava contra lançar a mesma nota duas vezes. Compara o item com o que o Linx devolveu na pesquisa pelo número.
+//   { situacao: "lancada", linha, vezes } → já está no Linx (vezes > 1 = já entrou repetida)
+//   { situacao: "duvida", linha }         → mesmo número, série e mês, mas o nome do fornecedor não confere: não lança, pede conferência
+//   { situacao: "livre" }                 → pode lançar
+function situacaoNoLinx(ja, item) {
+  const linha = jaFoiLancada(ja, item);
+  const n = (v) => String(parseInt(v, 10));
+  if (linha) {
+    const vezes = ja.lista.filter((y) => n(y.numero) === n(linha.numero) && n(y.serie) === n(linha.serie) && mesmoFornecedor(y.remetente, linha.remetente)).length;
+    return { situacao: "lancada", linha, vezes };
+  }
+  const chave = String(item.chave || "").replace(/\D/g, "");
+  const parecida = ((ja && ja.lista) || []).find((y) => {
+    if (n(y.numero) !== n(item.numero)) return false;
+    if (/\d/.test(String(item.serie ?? "")) && /\d/.test(String(y.serie ?? "")) && n(y.serie) !== n(item.serie)) return false;
+    const m = /^\d{2}\/(\d{2})\/\d{2}(\d{2})/.exec(y.emissao || "");
+    return !(chave.length === 44 && m && m[2] + m[1] !== chave.slice(2, 6)); // emitida em outro mês = é outra nota
+  });
+  return parecida ? { situacao: "duvida", linha: parecida } : { situacao: "livre" };
+}
+// quantos dias para trás pesquisar: cobre desde o começo do mês em que a nota foi emitida (o padrão são 45 dias)
+function diasDaPesquisa(chave, agora = Date.now()) {
+  const c = String(chave || "").replace(/\D/g, "");
+  if (c.length !== 44) return 0;
+  const inicio = Date.UTC(2000 + Number(c.slice(2, 4)), Number(c.slice(4, 6)) - 1, 1);
+  return Math.ceil((agora - inicio) / 86400000) + 1;
+}
+// Chamada logo antes de lançar. Só libera depois de DUAS pesquisas sem achar nada (a lista do Linx às vezes demora e parece
+// vazia). Se a pesquisa falhar, NÃO lança (antes a falha era tratada como "não está lançada").
+async function conferirAntesDeLancar(nav, foto, item) {
+  const dias = diasDaPesquisa(item.chave);
+  if (dias > 90) return { pode: false, etapa: "nota antiga, não lancei", trava: `A nota nº ${item.numero} é de mais de 60 dias atrás e não consigo garantir que ela já não foi lançada. Confira no Linx.` };
+  let livres = 0;
+  for (let t = 0; t < 3 && livres < 2; t++) {
+    const ja = await lerLancadas(nav, foto, item.numero, dias).catch((e) => { console.log("  conferência de nota repetida: a pesquisa falhou –", String(e && e.message ? e.message : e).slice(0, 120)); return null; });
+    if (!ja) continue;
+    const s = situacaoNoLinx(ja, item);
+    if (s.situacao === "lancada") return { pode: false, etapa: "já lançada", trava: `Já existe nota nº ${item.numero} lançada no Linx (${s.linha.remetente}, entrada ${s.linha.entrada}) – não lancei de novo` + (s.vezes > 1 ? `. ATENÇÃO: ela aparece ${s.vezes} vezes no Linx, confira se entrou repetida.` : "") };
+    if (s.situacao === "duvida") return { pode: false, etapa: "pode ser repetida, não lancei", trava: `Já existe no Linx uma nota com o mesmo número ${item.numero} (${s.linha.remetente}, entrada ${s.linha.entrada}), mas o nome do fornecedor está diferente. Não lancei: confira se é a mesma.` };
+    livres++;
+  }
+  if (livres < 2) return { pode: false, etapa: "não consegui conferir se já foi lançada", trava: `Não consegui conferir no Linx se a nota nº ${item.numero} já foi lançada, então não lancei. Tento de novo na próxima rodada.` };
+  return { pode: true };
+}
+
+async function lerLancadas(nav, foto, numeroNota = "", diasMinimo = 0) {
   await abrirNotasFiscais(nav, foto);
  
   // clicar na lupa (Pesquisar) – botão dToolbar_lnkPesquisa
@@ -1010,7 +1055,7 @@ async function lerLancadas(nav, foto, numeroNota = "") {
   await esperar(1000);
  
   // período: últimos DIAS dias (padrão 30) – campos da janela de pesquisa: txtDataPeriodoIni / txtDataPeriodoFim
-  const dias = Math.max(1, Math.min(90, parseInt(env.DIAS || "45", 10) || 45));
+  const dias = Math.max(1, Math.min(90, Math.max(diasMinimo, parseInt(env.DIAS || "45", 10) || 45)));
   const de = br(hojeFortaleza(-dias));
   const ate = br(hojeFortaleza(0));
   let frP = null;
@@ -2285,10 +2330,9 @@ export async function lerManifestacao() {
         const iniNota = Date.now();
         try {
           // proteção contra lançar duas vezes: se já existe nota lançada com esse número, não lança
-          const ja = await lerLancadas(nav, foto, item.numero).catch(() => null);
-          const achou = jaFoiLancada(ja, item);
-          if (achou) {
-            auto.resultados.push({ nota: item.numero, chave: item.chave || "", fornecedor: item.fornecedor, chegou: item.data, etapa: "já lançada", travas: [`Já existe nota nº ${item.numero} lançada no Linx (${achou.remetente}, entrada ${achou.entrada}) – não lancei de novo`] });
+          const conf = await conferirAntesDeLancar(nav, foto, item);
+          if (!conf.pode) {
+            auto.resultados.push({ nota: item.numero, chave: item.chave || "", fornecedor: item.fornecedor, chegou: item.data, etapa: conf.etapa, travas: [conf.trava] });
             contarNota(auto, iniNota);
             continue;
           }
@@ -2335,7 +2379,12 @@ export async function lerManifestacao() {
       const agora = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
       const dataEnt = (env.DATA_ENTRADA || "").trim() || `${agora.slice(8, 10)}/${agora.slice(5, 7)}/${agora.slice(0, 4)} ${agora.slice(11, 16)}`;
       try {
-        lanc = await lancarNota(nav, foto, (env.NOTA || "").trim(), (env.GRAVAR || "").trim() === "sim", dataEnt, (env.CHAVE || "").trim());
+        // v49: o lançamento de uma nota só, à mão no GitHub, também passa pela trava de nota repetida
+        const chaveL = (env.CHAVE || "").replace(/\D/g, "");
+        const confL = await conferirAntesDeLancar(nav, foto, { numero: (env.NOTA || "").trim(), chave: chaveL, serie: chaveL.length === 44 ? chaveL.slice(22, 25) : "", fornecedor: "" });
+        lanc = confL.pode
+          ? await lancarNota(nav, foto, (env.NOTA || "").trim(), (env.GRAVAR || "").trim() === "sim", dataEnt, chaveL)
+          : { nota: (env.NOTA || "").trim(), etapa: confL.etapa, gravada: false, travas: [confL.trava], avisos: [], itens: [] };
         if (lanc.etapa === "salvar clicado") {
           lanc.conferencia = await confirmarGravacao(nav, foto, lanc.nota).catch((e) => ({ erro: String(e.message || e) }));
           lanc.gravada = !!lanc.conferencia.gravada;

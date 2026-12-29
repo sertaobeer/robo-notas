@@ -875,7 +875,10 @@ def avisos_das_notas(mapa, res, lancadas, ja, esperando, so_terminadas=False):
                 avisos.append({"id": m["id"], "status": "lida", "chave": ch, "detalhe": f"{nome}: na fila do robô."})
             continue
         travas = "; ".join(r.get("travas") or [])[:300]
-        if r.get("gravada") or (r.get("etapa") == "já lançada"):
+        if r.get("etapa") == "já lançada" and not r.get("gravada"):
+            repetida = " ATENÇÃO: ela aparece mais de uma vez no Linx, confira." if "ATENÇÃO" in travas else ""
+            avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: já estava lançada no Linx, não lancei de novo ✓{repetida}"})
+        elif r.get("gravada"):
             avisos.append({"id": m["id"], "status": "lancada", "chave": ch, "detalhe": f"{nome}: lançada no Linx ✓"})
         elif r.get("erro"):
             avisos.append({"id": m["id"], "status": "erro", "chave": ch, "detalhe": f"{nome}: erro – {str(r['erro'])[:250]}. O robô tenta de novo no próximo horário."})
