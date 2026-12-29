@@ -70,7 +70,19 @@ jobs:
               c=$(gh run list --workflow "$wf" --status in_progress --json databaseId --jq 'length' 2>/dev/null || echo 0)
               n=$((n + c))
             done
-            if [ "$n" -eq 0 ]; then echo "Linx livre."; exit 0; fi
+            # robô do estoque (de 30 em 30 min): só espera se ele já estiver lendo, e no máximo 2 min
+            # (ele também espera este robô; por isso não basta ver se está em execução)
+            if [ "$n" -eq 0 ]; then
+              for j in $(seq 1 12); do
+                e=$(gh run list --workflow estoque.yml --status in_progress --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+                [ -z "$e" ] && break
+                l=$(gh api "repos/$GH_REPO/actions/runs/$e/jobs" --jq '[.jobs[].steps[]? | select(.name | startswith("Ler o estoque")) | select(.status == "in_progress")] | length' 2>/dev/null || echo 0)
+                [ "$l" = "0" ] && break
+                echo "O robô do estoque está lendo o Linx; esperando 10 s ($j/12)..."
+                sleep 10
+              done
+              echo "Linx livre."; exit 0
+            fi
             echo "O robô das notas está no Linx ($n execução(ões)); esperando 30 s ($i/30)..."
             sleep 30
           done
