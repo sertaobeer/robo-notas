@@ -15,7 +15,7 @@ export async function enviarZeStatus(ze, pares) {
       const e = String(p.ifood.ean || "").replace(/\D/g, "");
       if (e.length >= 7) eanDoPar.set(p.ze, e);
     }
-    const itens = ze.map((z) => [String(z.id ?? ""), String(z.nome || ""), z.ativo === true ? 1 : z.ativo === false ? 0 : null, eanDoPar.get(z) || String(z.ean || "").replace(/\D/g, ""), idsDoPar.get(z) || []]);
+    const itens = ze.map((z) => [String(z.id ?? ""), String(z.nome || ""), z.ativo === true ? 1 : z.ativo === false ? 0 : null, eanDoPar.get(z) || String(z.ean || "").replace(/\D/g, ""), idsDoPar.get(z) || [], String(z.preco || "")]);
     const r = await fetch(url + "/api/robo/ze-status", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-robo-token": process.env.ROBO_TOKEN },

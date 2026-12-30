@@ -327,7 +327,7 @@ async function zeColetaApi() {
       const preco = x.pricing && x.pricing.consumerPrice != null ? `R$ ${Number(x.pricing.consumerPrice).toFixed(2).replace(".", ",")}` : "";
       const naoLiga = zeNaoLiga(x);
       const extra = {}; for (const c of zeCamposExtra) extra[c.nome] = x[c.nome];
-      vistos.set(id, { id, nome: String(x.name || ""), ativo: x.isAvailable === true ? true : x.isAvailable === false ? false : null, texto: `${x.name || ""} ${preco}`.trim(), ean: /^\d{8,14}$/.test(String(x.externalCode || "")) ? String(x.externalCode) : "", pagina, ...(naoLiga ? { naoLiga } : {}), ...(zeCamposExtra.length ? { extra } : {}) });
+      vistos.set(id, { id, nome: String(x.name || ""), ativo: x.isAvailable === true ? true : x.isAvailable === false ? false : null, preco, texto: `${x.name || ""} ${preco}`.trim(), ean: /^\d{8,14}$/.test(String(x.externalCode || "")) ? String(x.externalCode) : "", pagina, ...(naoLiga ? { naoLiga } : {}), ...(zeCamposExtra.length ? { extra } : {}) });
     }
     if (!itens.length || vistos.size === antes || (total && vistos.size >= total)) break;
   }
