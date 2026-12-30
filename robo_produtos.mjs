@@ -482,7 +482,7 @@ async function zeLigar(browser, alvos) {
           await t.scrollIntoViewIfNeeded().catch(() => {});
           if (cliques++) await esp(2000); // vários de uma vez ("Ativar todos"): um por vez, com pausa entre eles
           await t.click();
-          await esp(1500);
+          await esp(2000);
           // se o Zé pedir confirmação, confirma
           const conf = page.locator("[role=dialog] button, hexa-v2-dialog button, [data-testid*=modal] button").filter({ hasText: quer ? /confirmar|ativar|ligar|sim|ok/i : /confirmar|desativar|desligar|pausar|continuar|\bsim\b|\bok\b/i }).filter({ hasNotText: /cancelar|não|voltar/i }).first();
           if (await conf.count().catch(() => 0)) { await conf.click().catch(() => {}); await esp(2500); }
