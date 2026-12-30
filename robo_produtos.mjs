@@ -372,8 +372,8 @@ async function zeColeta(browser) {
 }
 async function abrirPaginaZe(page, p) {
   await page.goto(`${BASE}/inventory?page=${p}&perPage=50`, { waitUntil: "domcontentloaded", timeout: 60000 });
-  await esp(4000);
-  for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(500); }
+  await esp(2000);
+  for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 2500); await esp(300); }
 }
 async function zeEntrar(page) {
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded", timeout: 60000 });
@@ -480,9 +480,9 @@ async function zeLigar(browser, alvos) {
           if (st !== !quer) { res[a.id] = "erro: não consegui ler se está ligado (não cliquei)"; continue; } // nunca clica no escuro: poderia fazer o contrário
           const t = page.locator(`[data-testid="product-availability-toggle-${a.id}"]`);
           await t.scrollIntoViewIfNeeded().catch(() => {});
-          if (cliques++) await esp(5000); // vários de uma vez ("Ativar todos"): um por vez, com pausa entre eles
+          if (cliques++) await esp(2000); // vários de uma vez ("Ativar todos"): um por vez, com pausa entre eles
           await t.click();
-          await esp(2500);
+          await esp(2000);
           // se o Zé pedir confirmação, confirma
           const conf = page.locator("[role=dialog] button, hexa-v2-dialog button, [data-testid*=modal] button").filter({ hasText: quer ? /confirmar|ativar|ligar|sim|ok/i : /confirmar|desativar|desligar|pausar|continuar|\bsim\b|\bok\b/i }).filter({ hasNotText: /cancelar|não|voltar/i }).first();
           if (await conf.count().catch(() => 0)) { await conf.click().catch(() => {}); await esp(2500); }
