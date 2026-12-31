@@ -527,8 +527,11 @@ async function gelarRodar(gel, ze, ifood, pares) {
   for (const x of gel.itens) if (x.status === "sem_par" && agoraMs - brMs(x.liga_em) > 3 * 86400000) mudancas.push({ id: x.id, status: "vencido", detalhe: "Ninguém escolheu o produto em 3 dias" });
   if (!prontos.length) { if (mudancas.length) await siteJson("POST", "/api/robo/gelar", { itens: mudancas }); console.log(`Bebidas gelando: ${gel.itens.length} na lista, nenhuma na hora de ligar.`); return; }
   // Zé: quem está desligado agora
+  // alguém desativou no site DEPOIS de a nota chegar: já sabia da nota, então não liga de novo (31/12)
+  const desl = new Map((gel.desligados || []).map((d) => [d.app + d.id, d]));
+  const naoLiga = (x, app, a) => { const d = desl.get(app + String(a.id)); return d && brMs(d.em) > brMs(x.chegou_em) ? `não ativei, desativado no site por ${d.por || "alguém"} em ${d.em.slice(8, 10)}/${d.em.slice(5, 7)} às ${d.em.slice(11, 16)}` : ""; };
   const zeLigarIds = new Map();
-  for (const x of prontos) for (const a of x.ze || []) { const z = zePorId.get(String(a.id)); if (z && z.ativo !== true) zeLigarIds.set(String(a.id), z); }
+  for (const x of prontos) for (const a of x.ze || []) { const z = zePorId.get(String(a.id)); if (z && z.ativo !== true && !naoLiga(x, "ze", a)) zeLigarIds.set(String(a.id), z); }
   let zeRes = {};
   if (ligar && zeLigarIds.size) {
     const browser = await abrirNavegador();
@@ -540,14 +543,16 @@ async function gelarRodar(gel, ze, ifood, pares) {
       const z = zePorId.get(String(a.id));
       if (!z) return `${a.nome}: não achei no Zé`;
       if (z.ativo === true) return `${a.nome}: já estava ligado`;
+      if (naoLiga(x, "ze", a) && !zeRes[String(a.id)]) return `${a.nome}: ${naoLiga(x, "ze", a)}`;
       return `${a.nome}: ${ligar ? zeRes[String(a.id)] || "erro" : "ligaria"}`;
     });
-    const precisaIfood = (x.ifood || []).filter((a) => { const f = ifPorId.get(String(a.id)); return !f || f.ativo !== true; });
-    const ifr = (x.ifood || []).length ? (precisaIfood.length ? (ligar ? "ligar" : "ligaria: " + precisaIfood.map((a) => a.nome).join(", ")) : "já estava ligado") : null;
+    const desligadosIf = (x.ifood || []).filter((a) => { const f = ifPorId.get(String(a.id)); return !f || f.ativo !== true; });
+    const precisaIfood = desligadosIf.filter((a) => !naoLiga(x, "ifood", a)); // o site tira os outros antes de mandar para a extensão
+    const ifr = (x.ifood || []).length ? (precisaIfood.length ? (ligar ? "ligar" : "ligaria: " + precisaIfood.map((a) => a.nome).join(", ")) : desligadosIf.length ? naoLiga(x, "ifood", desligadosIf[0]) : "já estava ligado") : null;
     const erro = zr.some((t) => /: erro/.test(t));
     mudancas.push({ id: x.id, status: !ligar ? "teste" : erro ? "erro" : "feito", zeRes: zr.join(" · ") || "não vende no Zé", ifoodRes: ifr || "não vende no iFood" });
-    const fez = zr.filter((t) => !/já estava|não achei/.test(t));
-    if (fez.length || (ifr && ifr !== "já estava ligado")) linhasMsg.push(`• ${x.nome}${fez.length ? `\n   Zé: ${fez.join("; ")}` : ""}${ifr && ifr !== "já estava ligado" ? `\n   iFood: ${ligar ? "pedi ao notebook para ligar" : ifr}` : ""}`);
+    const fez = zr.filter((t) => !/já estava|não achei|: não ativei/.test(t));
+    if (fez.length || (ifr && !/^(já estava|não ativei)/.test(ifr))) linhasMsg.push(`• ${x.nome}${fez.length ? `\n   Zé: ${fez.join("; ")}` : ""}${ifr && !/^(já estava|não ativei)/.test(ifr) ? `\n   iFood: ${ligar ? "pedi ao notebook para ligar" : ifr}` : ""}`);
   }
   await siteJson("POST", "/api/robo/gelar", { itens: mudancas, ze: { prontos: prontos.length, modo: gel.modo } });
   console.log(`Bebidas gelando: ${prontos.length} na hora de ligar (${ligar ? "ligando de verdade" : "modo teste"}).\n` + linhasMsg.join("\n"));
