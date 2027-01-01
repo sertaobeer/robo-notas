@@ -16,6 +16,10 @@ on:
         default: caixa
         type: choice
         options: [caixa, mapear_caixa]
+      ensaio:
+        description: "sim = lê o Linx e mostra só os tempos; não manda nada ao site nem ao WhatsApp"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -35,9 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+      # o Node já vem instalado no ubuntu-24.04 (economiza uns 4 s por aperto do botão)
+      - run: node --version
 
       - name: Guardar o navegador para as próximas vezes (deixa o botão mais rápido)
         uses: actions/cache@v4
@@ -92,13 +95,14 @@ jobs:
         env:
           MODO: ${{ github.event.inputs.modo || 'caixa' }}
           DIA_CAIXA: ${{ github.event.inputs.dia }}
+          ENSAIO: ${{ github.event.inputs.ensaio }}
           SITE_URL: ${{ vars.SITE_URL }}
-          ROBO_TOKEN: ${{ secrets.ROBO_TOKEN }}
+          ROBO_TOKEN: ${{ github.event.inputs.ensaio != 'sim' && secrets.ROBO_TOKEN || '' }}
           LINX_USUARIO: ${{ secrets.LINX_USUARIO }}
           LINX_SENHA: ${{ secrets.LINX_SENHA }}
           API_URL: ${{ secrets.API_URL }}
           API_TOKEN: ${{ secrets.API_TOKEN }}
-          LEMBRETE_ID: ${{ secrets.LEMBRETE_ID }}
+          LEMBRETE_ID: ${{ github.event.inputs.ensaio != 'sim' && secrets.LEMBRETE_ID || '' }}
         run: |
           # o Linx às vezes demora para entrar: 4 tentativas. A espera era de 75 s; o que falhava era o download da tela de entrada,
           # que agora fica guardado, então a 1ª repetição é quase na hora
@@ -111,7 +115,7 @@ jobs:
           exit 1
 
       - name: Ler os pedidos do Zé e mandar para o site
-        if: always() && (github.event.inputs.modo || 'caixa') == 'caixa'
+        if: always() && (github.event.inputs.modo || 'caixa') == 'caixa' && github.event.inputs.ensaio != 'sim'
         env:
           DIA_CAIXA: ${{ github.event.inputs.dia }}
           SITE_URL: ${{ vars.SITE_URL }}
