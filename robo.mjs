@@ -200,11 +200,34 @@ async function senhaNaTela(nav) {
   return null;
 }
 async function esperarTexto(nav, texto, tentativas = 30) {
-  for (let i = 0; i < tentativas; i++) {
+  // v51: no caixa olha a cada 0,2 s (o prazo total continua o mesmo)
+  const fim = Date.now() + tentativas * 500;
+  do {
     if (await nav.js(`TEM(${JSON.stringify(texto)})`).catch(() => false)) return true;
-    await esperar(500);
-  }
+    await esperar(CAIXA_RAPIDO ? 200 : 500);
+  } while (Date.now() < fim);
   return false;
+}
+// v51: espera um item de menu aparecer, em vez de uma pausa fixa. Nunca passa de ms (a pausa que existia antes)
+async function esperarItem(nav, texto, ms = 900) {
+  if (!CAIXA_RAPIDO) return esperar(ms);
+  const fim = Date.now() + ms;
+  while (Date.now() < fim) {
+    if (await nav.js(`!!ACHAR(${JSON.stringify(texto)},true,'')`).catch(() => false)) return esperar(150);
+    await esperar(100);
+  }
+}
+// v51: lê a grade até ela aparecer e vir igual em 2 leituras seguidas (antes: 1 leitura por segundo)
+async function esperarGrade(fr, colunas, linhaOk, ms) {
+  let g = null, antes = "";
+  for (const fim = Date.now() + ms; Date.now() < fim; ) {
+    await esperar(300);
+    g = await lerGrade(fr, colunas, linhaOk);
+    const agora = g && g.dados && g.dados.length ? JSON.stringify(g.dados) : "";
+    if (agora && agora === antes) break;
+    antes = agora;
+  }
+  return g;
 }
  
 // Lê a lista de notas de ENTRADA já lançadas (Operações → Fiscal → Notas Fiscais → lupa "Pesquisar Nota Fiscal").
@@ -1157,9 +1180,9 @@ async function abrirRelatorio(nav, foto, grupo, nome, textoDaTela) {
   for (let t = 0; t < 3; t++) {
     await abrirMenu(nav, "Relatórios", true);
     await clicarTexto(nav, "Relatórios");
-    await esperar(900);
+    await esperarItem(nav, grupo);
     await clicarTexto(nav, grupo);
-    await esperar(900);
+    await esperarItem(nav, nome);
     if (!(await clicarReal(nav, nome, false))) await clicarTexto(nav, nome, { exato: false });
     if (await esperarTexto(nav, textoDaTela, 40)) {
       await esperar(CAIXA_RAPIDO ? 600 : 1500);
@@ -1253,17 +1276,14 @@ async function lerCaixaLinx(nav, foto) {
   await preencherDepoisDe(frM, "Data Final", diaBR);
   await foto("C1. Movimentação do Turno: datas " + diaBR);
   await clicarOK(frM);
-  let sint = null;
-  for (let i = 0; i < 30; i++) {
-    await esperar(1000);
-    sint = await lerGrade(frM, ["Dia", "Suprimento", "Recebido", "Sangria"], (r) => /^\d{2}\/\d{2}\/\d{4}$/.test(r[0]));
-    if (sint && sint.dados && sint.dados.length) break;
-  }
+  const COL_MOV = ["Dia", "Suprimento", "Recebido", "Sangria"], LINHA_MOV = (r) => /^\d{2}\/\d{2}\/\d{4}$/.test(r[0]);
+  // v51: caixa ainda aberto = grade vazia, e o robô esperava 30 s à toa. Agora espera 12 s e confere nos dias vizinhos (abaixo)
+  let sint = await esperarGrade(frM, COL_MOV, LINHA_MOV, 12000);
   await foto("C2. Movimentação do Turno: resultado", JSON.stringify(sint).slice(0, 3000));
   await nav.salvarPaginas("caixa-movimentacao").catch(() => {});
-  const linha = sint && sint.dados ? sint.dados.find((r) => r[0] === diaBR) : null;
+  const acharLinha = (g) => (g && g.dados ? g.dados.find((r) => r[0] === diaBR) : null);
+  let linha = acharLinha(sint);
   if (!linha) {
-    out.avisos.push(`O Linx não mostrou movimento do turno de ${diaBR} (caixa não fechado ou sem vendas).`);
     // v46k: o caixa do dia não existe no Linx. Olha os dias vizinhos (ontem a amanhã) para o site avisar que o Linx juntou 2 dias.
     out.semTurno = true;
     try {
@@ -1271,18 +1291,27 @@ async function lerCaixaLinx(nav, foto) {
       await preencherDepoisDe(frM, "Data Inicial", ddmmaaaa(ontem));
       await preencherDepoisDe(frM, "Data Final", ddmmaaaa(amanhaISO));
       await clicarOK(frM);
-      let viz = null;
-      for (let i = 0; i < 20; i++) {
-        await esperar(1000);
-        viz = await lerGrade(frM, ["Dia", "Suprimento", "Recebido", "Sangria"], (r) => /^\d{2}\/\d{2}\/\d{4}$/.test(r[0]));
-        if (viz && viz.dados && viz.dados.length) break;
-      }
+      const viz = await esperarGrade(frM, COL_MOV, LINHA_MOV, 20000);
       out.turnosLinx = viz && viz.dados ? viz.dados.map((r) => r[0].slice(0, 5)) : [];
       console.log("  caixas do Linx entre ontem e amanhã:", out.turnosLinx.join(", ") || "nenhum");
+      // v51: o dia existe, o Linx é que demorou: lê de novo só ele, com o prazo inteiro
+      if (acharLinha(viz)) {
+        await preencherDepoisDe(frM, "Data Inicial", diaBR);
+        await preencherDepoisDe(frM, "Data Final", diaBR);
+        await clicarOK(frM);
+        const so = (g) => g && g.dados && g.dados.length === 1 && g.dados[0][0] === diaBR;
+        for (const fim = Date.now() + 30000; Date.now() < fim && !linha; ) {
+          const g = await esperarGrade(frM, COL_MOV, LINHA_MOV, 5000);
+          if (so(g)) { sint = g; linha = acharLinha(g); }
+        }
+        if (linha) { delete out.semTurno; delete out.turnosLinx; }
+      }
     } catch (e) {
       console.log("  não consegui ver os caixas vizinhos: " + String(e.message || e).slice(0, 120));
     }
-  } else {
+  }
+  if (!linha) out.avisos.push(`O Linx não mostrou movimento do turno de ${diaBR} (caixa não fechado ou sem vendas).`);
+  else {
     const cab = sint.cab;
     const pares = cab.map((c, i) => [c, brNum(linha[i])]);
     const val = (nome) => { const p = pares.find(([c]) => c === nome); return p ? p[1] : null; };
@@ -1342,9 +1371,9 @@ async function lerCaixaLinx(nav, foto) {
     await preencherDepoisDe(frS, "Data Inicial", diaBR);
     await preencherDepoisDe(frS, "Data Final", ddmmaaaa(amanhaISO));
     await clicarOK(frS);
-    let lista = [];
-    for (let i = 0; i < 25; i++) {
-      await esperar(1000);
+    let lista = [], listaAntes = "";
+    for (const fim = Date.now() + 25000; Date.now() < fim; ) {
+      await esperar(300);
       lista = await frS.evaluate(() => {
         const out = [];
         const secao = (el) => {
@@ -1365,7 +1394,9 @@ async function lerCaixaLinx(nav, foto) {
         }
         return out;
       }).catch(() => []);
-      if (lista.length) break;
+      // v51: 2 leituras iguais seguidas, para não pegar a lista pela metade
+      if (lista.length && JSON.stringify(lista) === listaAntes) break;
+      listaAntes = JSON.stringify(lista);
     }
     // v46k: o clique no "+" faz o Linx RECARREGAR a grade (às vezes noutro quadro da página). Antes o robô clicava todos
     // e depois lia o quadro antigo, que já estava vazio: via 7 sangrias e 0 motivos. Agora: (1) acha sempre o quadro que
@@ -1421,9 +1452,13 @@ async function lerCaixaLinx(nav, foto) {
         }).catch((e) => ({ erro: String(e).slice(0, 150) }));
         console.log("  sangrias (jeito direto):", dir && dir.abridores, "botões ·", dir && dir.chamadas, "abertos", (dir && dir.erro) || "");
         if (dir && dir.chamadas) {
-          await esperar(2500);
-          q = await acharFrSang();
-          if (q.fr) juntar(await lerDetalhes(q.fr));
+          // v51: sai assim que todas têm motivo; se alguma não tem, espera os mesmos 2,5 s de antes
+          for (const fim = Date.now() + 2500; ; ) {
+            await esperar(300);
+            q = await acharFrSang();
+            if (q.fr) juntar(await lerDetalhes(q.fr));
+            if (Date.now() > fim || lista.every((x) => x.obs)) break;
+          }
         }
       }
       // (3) um clique de mouse por sangria, achando o quadro de novo a cada vez
@@ -1523,6 +1558,21 @@ async function lerCaixaLinx(nav, foto) {
     if (out.movimento.pixDireto > 0.009) {
       out.movimento.formas.pix = out.movimento.pixDireto;
       out.movimento.pixCalculado = false;
+    }
+  }
+
+  // v51: o essencial já está lido: manda e avisa o site que o Linx terminou. Quem está fechando o caixa não espera o relatório
+  // de alterações (uns 9 s), que é só aviso; ele vai no envio final, com tudo de novo.
+  if (!ENSAIO && env.SITE_URL && env.ROBO_TOKEN && (out.movimento || (out.sangrias || []).length || out.semTurno)) {
+    try {
+      const antes = out.parcial || {};
+      const { parcial, ...tudo } = out;
+      const r2 = await enviarCaixaAoSite(tudo);
+      out.parcial = { preenchidos: [...new Set([...(antes.preenchidos || []), ...((r2 && r2.preenchidos) || [])])], fechado: !!(antes.fechado || (r2 && r2.fechado)) };
+      await enviarStatusSite("linx", true, (out.avisos || []).join(" · ").slice(0, 250));
+      marca("site_liberado");
+    } catch (e) {
+      console.log("  envio antes das alterações falhou (vai no final): " + String(e.message || e).slice(0, 150));
     }
   }
 
@@ -1702,12 +1752,12 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
   for (let t = 0; t < 3 && !fr; t++) {
     await abrirMenu(nav, "Relatórios", true);
     await clicarTexto(nav, "Relatórios");
-    await esperar(900);
+    await esperar(900); // "Financeiro" aparece 2 vezes no menu: aqui a pausa fixa fica
     await clicarUltimo("Financeiro");
-    await esperar(900);
+    await esperarItem(nav, "Formas de Pagamento");
     await clicarUltimo("Formas de Pagamento");
     if (await esperarTexto(nav, "Agrupar por", 40)) {
-      await esperar(1500);
+      await esperar(600);
       for (const f of nav.page.frames()) if (await f.evaluate(() => /Agrupar por/.test(document.body ? document.body.innerText : "")).catch(() => false)) { fr = f; break; }
     }
     if (!fr) await fecharAvisos(nav);
@@ -1765,13 +1815,13 @@ async function lerFormasPagamento(nav, foto, dia, amanhaISO) {
     fr.evaluate(() => [...document.querySelectorAll("tr")].filter((tr) => !tr.querySelector("tr")).map((tr) => [...tr.children].map((td) => (td.textContent || "").replace(/\s+/g, " ").trim()).join("\t"))).catch(() => []);
   const ehVenda = (l) => /^\t*\d{3,}\t-?[\d.]+,\d{2}\t-?[\d.]+,\d{2}\t\d{2}\/\d{2}\/\d{4}/.test(l);
   let linhas = [], antes = -1, iguais = 0;
-  for (let i = 0; i < 150; i++) {
-    await esperar(800);
+  for (let i = 0; i < 240; i++) {
+    await esperar(500);
     linhas = await ler();
     const n = linhas.filter(ehVenda).length;
     // v46e: lê a cada 0,8 s e para quando a grade fica 2 leituras seguidas sem crescer (antes: 1,5 s)
     iguais = n && n === antes ? iguais + 1 : 0;
-    if (iguais >= 2) break;
+    if (iguais >= 3) break; // 1,5 s sem crescer
     antes = n;
   }
   await foto("C7. Formas de Pagamento: resultado", `${linhas.filter(ehVenda).length} vendas`);
@@ -2138,7 +2188,11 @@ export async function lerManifestacao() {
     } else if (nav.alertas.some((a) => /senha|usu[aá]rio|inv[aá]lid/i.test(a)) || (await nav.js(`TEM('USUÁRIO OU SENHA')||TEM('INVÁLID')`).catch(() => false))) {
       throw new Error("o Linx recusou o usuário/senha: " + nav.alertas.join(" | "));
     }
-    await esperar(4000);
+    // v51: no caixa sai assim que a tela Início mostra o resumo de vendas (no máximo os mesmos 4 s)
+    for (const fim = Date.now() + 4000; Date.now() < fim; ) {
+      await esperar(CAIXA_RAPIDO ? 300 : 4000);
+      if (CAIXA_RAPIDO && (await lerResumoInicio(nav).catch(() => null))) break;
+    }
     await foto("3. Depois do login");
     if (await fecharAvisos(nav)) await foto("3b. Fechei um comunicado do Linx");
  
